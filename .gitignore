@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+venv/
+env/
+ENV/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Generated / user-specific config (regenerated on first run)
+*.json
+!SETUP.md
+
+# Logs
+*.log
+
+# OS junk
+.DS_Store
+Thumbs.db
