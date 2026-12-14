@@ -66,10 +66,27 @@ BG_CAPTURE_FRAMES = 30
 # --------------------------------------------------------------------------- gesture detection helpers
 
 
-def _finger_straight(points: np.ndarray, joints: tuple) -> bool:
-    chain = points[list(joints)]
-    length = np.linalg.norm(np.diff(chain, axis=0), axis=1).sum()
-    return length > 1e-6 and np.linalg.norm(chain[-1] - chain[0]) / length > 0.76
+def _joint_angle_degrees(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+    """Angle at joint ``b`` between points ``a``-``b``-``c``, in degrees."""
+    v1 = a - b
+    v2 = c - b
+    denom = np.linalg.norm(v1) * np.linalg.norm(v2)
+    if denom < 1e-6:
+        return 0.0
+    cosine = float(np.clip(np.dot(v1, v2) / denom, -1.0, 1.0))
+    return float(np.degrees(np.arccos(cosine)))
+
+
+def _finger_extended(points: np.ndarray, base: int) -> bool:
+    """True when the finger starting at landmark ``base`` is held straight.
+
+    A straight finger has both of its joints near 180 degrees; bent fingers
+    curl well below that.
+    """
+    return (
+        _joint_angle_degrees(points[base], points[base + 1], points[base + 2]) > 150.0
+        and _joint_angle_degrees(points[base + 1], points[base + 2], points[base + 3]) > 150.0
+    )
 
 
 def fingers_on_forehead(hands, faces, width: int, height: int) -> bool:
@@ -82,34 +99,41 @@ def fingers_on_forehead(hands, faces, width: int, height: int) -> bool:
         points = np.asarray([(p.x * width, p.y * height) for p in hand], np.float32)
         if not np.isfinite(points).all():
             continue
-        palm = max(np.linalg.norm(points[5] - points[17]),
-                   np.linalg.norm(points[0] - points[9]))
-        if palm < 10:
-            continue
-        if not (_finger_straight(points, (5, 6, 7, 8))
-                and _finger_straight(points, (9, 10, 11, 12))):
-            continue
-        if _finger_straight(points, (13, 14, 15, 16)) or _finger_straight(points, (17, 18, 19, 20)):
-            continue
-        if np.linalg.norm(points[8] - points[12]) > palm * 0.52:
-            continue
-        index_direction = points[8] - points[5]
-        middle_direction = points[12] - points[9]
-        alignment = np.dot(index_direction, middle_direction) / max(
-            np.linalg.norm(index_direction) * np.linalg.norm(middle_direction), 1e-6,
+        hand_size = max(
+            np.linalg.norm(points[5] - points[17]),
+            np.linalg.norm(points[0] - points[9]),
         )
-        if alignment < 0.75:
+        if hand_size < 10:
+            continue
+        # Index and middle extended; ring, pinky and thumb folded away.
+        if not (_finger_extended(points, 5) and _finger_extended(points, 9)):
+            continue
+        if _finger_extended(points, 13) or _finger_extended(points, 17):
+            continue
+        if _joint_angle_degrees(points[2], points[3], points[4]) > 140.0:
+            continue
+        # Fingertips close together and pointing the same way.
+        if np.linalg.norm(points[8] - points[12]) > hand_size * 0.55:
+            continue
+        index_dir = points[8] - points[5]
+        middle_dir = points[12] - points[9]
+        alignment = np.dot(index_dir, middle_dir) / max(
+            np.linalg.norm(index_dir) * np.linalg.norm(middle_dir), 1e-6,
+        )
+        if alignment < 0.7:
             continue
         for x, y, face_width, face_height in faces:
             if face_width < 30 or face_height < 30:
                 continue
-            forehead = (
-                x - 0.18 * face_width, x + 1.18 * face_width,
-                y - 0.16 * face_height, y + 0.46 * face_height,
-            )
+            # Generous band across the upper face, allowing for hairline
+            # and temple placement plus camera mirroring.
+            band_x0 = x - 0.22 * face_width
+            band_x1 = x + 1.22 * face_width
+            band_y0 = y - 0.20 * face_height
+            band_y1 = y + 0.48 * face_height
             tips = points[[8, 12]]
-            if (np.all((tips[:, 0] >= forehead[0]) & (tips[:, 0] <= forehead[1]))
-                    and np.all((tips[:, 1] >= forehead[2]) & (tips[:, 1] <= forehead[3]))):
+            if (np.all((tips[:, 0] >= band_x0) & (tips[:, 0] <= band_x1))
+                    and np.all((tips[:, 1] >= band_y0) & (tips[:, 1] <= band_y1))):
                 return True
     return False
 

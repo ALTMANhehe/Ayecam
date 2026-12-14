@@ -1,210 +1,217 @@
-"""Goku Comic Teleport effect.
+"""Goku Teleport effect for Ayecam (original implementation).
 
-Triggered by the two-hands-on-chest gesture. While the gesture is held, the
-user's segmented silhouette is swapped with the captured background in a
-single sharp cut, framed by animated vertical ink and light streaks
-(comic-style speed lines). Release the gesture and the exact same streak
-animation plays in reverse: you materialize (streaks drift downward into
-you) instead of vanishing.
+While active, the live person is replaced by a frozen copy of the captured
+background, giving a hard-cut disappearance. A burst of tapered vertical
+speed lines sweeps through the silhouette area as the cut happens, then
+settles and fades while the person stays gone. When the effect turns off,
+the same burst is replayed over the live frame with the lines travelling
+the opposite way, so reappearing reads as the reverse of vanishing.
 
-Hold-to-vanish semantics: you stay disappeared for as long as the
-gesture (or Force On) is active. The streaks linger for ~0.3 second after
-you vanish, then fade out while you stay gone. On release (Force Off),
-the same 0.3s hold + 0.2s fade plays as you reappear.
-
-The disappeared frame is captured once on the rising edge (the moment you
-vanished) and stays frozen for the whole duration, so you stay hidden even
-if you move around while vanished.
+Hold-to-vanish semantics: the frozen backdrop is held for the whole active
+period. Releasing the gesture (or switching the effect off) plays the
+short return burst, after which the live feed continues untouched.
 
 Plugin contract (see effects/__init__.py):
 
     class GokuTeleportEffect(Effect):
         name = "goku_teleport"
 
-        def apply(self, frame, background, person_mask, active, dt) -> np.ndarray:
+        def apply(self, frame, background, person_mask, active, dt,
+                  raw_frame=None) -> np.ndarray:
             ...
 """
-
-import math
 
 import cv2
 import numpy as np
 
 from effect_base import Effect
 
-STREAK_SPEED = 1000.0     # pixels per second the streaks drift
-STREAK_HOLD_SECONDS = 0.3 # streaks stay full-strength this long after you vanish
-STREAK_FADE_SECONDS = 0.2 # streaks fade out over this many seconds
+# Burst timing (seconds). The lines hold at full strength briefly, then
+# ease out with a squared falloff.
+BURST_HOLD_SECONDS = 0.28
+BURST_FADE_SECONDS = 0.24
+BURST_TOTAL_SECONDS = BURST_HOLD_SECONDS + BURST_FADE_SECONDS
+
+# How fast the line pattern scrolls, in pixels per second.
+SCROLL_SPEED_PX = 1000.0
+
+# Line colours in BGR order — all black.
+INK_COLOR = (0, 0, 0)
+CORE_COLOR = (0, 0, 0)
+HALO_COLOR = (0, 0, 0)
 
 
-def _streak_strength(age: float) -> float:
-    """Opacity envelope: full for the hold window, then linear fade to 0."""
-    if age <= STREAK_HOLD_SECONDS:
+def _mask_alpha(mask: np.ndarray) -> np.ndarray:
+    """Return the segmentation mask as float32 alpha in [0, 1]."""
+    alpha = mask.astype(np.float32)
+    peak = float(alpha.max()) if alpha.size else 0.0
+    if peak > 1.0:
+        alpha = alpha / 255.0
+    return np.clip(alpha, 0.0, 1.0)
+
+
+def _person_bounds(alpha: np.ndarray):
+    """Bounding box (x, y, w, h) of confident person pixels, or None."""
+    rows, cols = np.nonzero(alpha > 0.25)
+    if rows.size == 0:
+        return None
+    x0, x1 = int(cols.min()), int(cols.max())
+    y0, y1 = int(rows.min()), int(rows.max())
+    return x0, y0, x1 - x0 + 1, y1 - y0 + 1
+
+
+def _burst_strength(elapsed: float) -> float:
+    """Opacity envelope: full during the hold, squared fade afterwards."""
+    if elapsed <= BURST_HOLD_SECONDS:
         return 1.0
-    fade_progress = (age - STREAK_HOLD_SECONDS) / STREAK_FADE_SECONDS
-    return max(0.0, 1.0 - fade_progress)
+    progress = (elapsed - BURST_HOLD_SECONDS) / BURST_FADE_SECONDS
+    progress = min(1.0, max(0.0, progress))
+    return (1.0 - progress) ** 2
 
 
-class _GokuTeleport:
-    """Sharp-cut teleport with animated ink/light streaks around the person."""
+class _StreakBurst:
+    """A fixed pattern of tapered speed lines laid over the silhouette."""
 
-    def __init__(self, frame, background, mask):
-        height, width = frame.shape[:2]
+    def __init__(self, bounds, frame_shape):
+        x, y, w, h = bounds
+        frame_h, frame_w = frame_shape[:2]
 
-        # Normalize mask to float32 in [0, 1] regardless of caller dtype
-        m = mask.astype(np.float32)
-        if m.max() > 1.0:
-            m = m / 255.0
-        self.vanish_mask = m  # (H, W) float32
+        # Work area: the silhouette box grown by a margin on every side so
+        # lines can spill past the outline. A 6px guard keeps strokes and
+        # their halos from ever clipping at the region edge.
+        margin_x = max(10, round(w * 0.16))
+        margin_y = max(10, round(h * 0.20))
+        self.left = max(0, x - margin_x)
+        self.top = max(0, y - margin_y)
+        self.right = min(frame_w, x + w + margin_x + 6)
+        self.bottom = min(frame_h, y + h + margin_y + 6)
 
-        # Whole background replaces the frame: when you vanish, the entire
-        # frame is swapped for the captured background image (the whole
-        # background goes on top), not just your silhouette.
-        out = background.copy()
-        self.disappeared = out
+        # Deterministic per-vanish layout, seeded from the silhouette so
+        # repeat triggers in the same spot look identical frame to frame.
+        seed = (x * 73856093) ^ (y * 19349663) ^ (w * 83492791) ^ (h * 2971215073)
+        rng = np.random.default_rng(seed & 0xFFFFFFFF)
 
-        # Streak area: a band around your silhouette bounding box.
-        points = cv2.findNonZero((self.vanish_mask > 0.04).astype(np.uint8))
-        if points is None:
-            self.streaks = []
-            self.streak_area = None
-            return
-        x, y, w, h = cv2.boundingRect(points)
-        pad_x = max(8, round(w * 0.10))
-        pad_y = max(8, round(h * 0.15))
-        # +3 on right/bottom so the shadow offset (x+2, y+3) never clips.
-        self.streak_area = (
-            max(0, x - pad_x), max(0, y - pad_y),
-            min(width, x + w + pad_x + 3),
-            min(height, y + h + pad_y + 3),
-        )
+        count = int(min(16, max(8, round(w / 9))))
+        columns = np.sort(rng.uniform(x, x + w, size=count))
+        self.lines = []
+        for column_x in columns:
+            start_y = y + rng.uniform(-0.25, 1.15) * h
+            length = max(12.0, rng.uniform(0.3, 1.15) * h)
+            width = int(rng.choice([1, 1, 2, 2, 3]))
+            bright = bool(rng.random() < 0.55)
+            self.lines.append((float(column_x), float(start_y), float(length), width, bright))
 
-        rng = np.random.default_rng(7331)
-        count = max(10, min(15, round(w / 12)))  # 10-15 streaks
-        self.streaks = []
-        for _ in range(count):
-            line_x = int(round(x + rng.uniform(0, w)))
-            start_y = int(round(y + rng.uniform(-h * 0.2, h * 1.2)))
-            length = max(14, int(round(h * rng.uniform(0.35, 1.05))))
-            thickness = 1  # thinnest possible (0.5px not supported, use 1)
-            dark = bool(rng.random() < 0.5)
-            self.streaks.append((line_x, start_y, length, thickness, dark))
+    def _stroke(self, layer, x_pos, y_pos, length, width, colour):
+        """Draw one tapered line as three segments of shrinking thickness."""
+        px = int(round(x_pos))
+        py = int(round(y_pos))
+        head_y = py + int(round(length * 0.55))
+        mid_y = py + int(round(length * 0.85))
+        tail_y = py + int(round(length))
+        cv2.line(layer, (px, py), (px, head_y), colour, width, cv2.LINE_AA)
+        cv2.line(layer, (px, head_y), (px, mid_y), colour, max(1, width - 1), cv2.LINE_AA)
+        cv2.line(layer, (px, mid_y), (px, tail_y), colour, 1, cv2.LINE_AA)
 
-    def _draw_streaks(self, base: np.ndarray, age: float, appearing: bool) -> np.ndarray:
-        """Draw streaks over `base`."""
-        out = base
-        if not self.streaks or self.streak_area is None:
+    def render(self, base: np.ndarray, elapsed: float, rising: bool) -> np.ndarray:
+        """Composite the burst over ``base``.
+
+        ``rising`` selects the scroll direction: lines climb while the
+        person vanishes and sink while they return.
+        """
+        out = base.copy()
+        if not self.lines:
             return out
 
-        strength = _streak_strength(age)
+        strength = _burst_strength(elapsed)
         if strength <= 0.0:
             return out
 
-        left, top, right, bottom = self.streak_area
-        region = out[top:bottom, left:right]
-        ink = region.copy()
-        drift = (age * STREAK_SPEED) % (bottom - top) if bottom > top else 0.0
-        # Vanish: up. Appear: down (exact reverse).
-        offset = int(round(drift)) if appearing else int(round(-drift))
-        for line_x, start_y, length, thickness, dark in self.streaks:
-            x_pos = line_x - left
-            y_pos = start_y - top + offset
-            end_y = y_pos + length
-            if dark:
-                cv2.line(ink, (x_pos, y_pos), (x_pos, end_y),
-                         (42, 45, 52), thickness, cv2.LINE_AA)
+        region_h = self.bottom - self.top
+        region_w = self.right - self.left
+        if region_h <= 0 or region_w <= 0:
+            return out
+
+        layer = out[self.top:self.bottom, self.left:self.right].copy()
+        travelled = (elapsed * SCROLL_SPEED_PX) % region_h
+        offset = int(round(travelled)) if rising else -int(round(travelled))
+
+        for line_x, start_y, length, width, bright in self.lines:
+            x_pos = line_x - self.left
+            y_pos = int(round(start_y - self.top)) + offset
+            if bright:
+                # Wide soft halo first (offset like a cast shadow), then
+                # the bright core on top.
+                self._stroke(layer, x_pos + 3, y_pos + 4, length - 4,
+                             width + 2, HALO_COLOR)
+                self._stroke(layer, x_pos, y_pos, length, width, CORE_COLOR)
             else:
-                cv2.line(ink, (x_pos + 2, y_pos + 3), (x_pos + 2, end_y - 2),
-                         (62, 64, 69), thickness, cv2.LINE_AA)
-                cv2.line(ink, (x_pos, y_pos), (x_pos, end_y),
-                         (237, 246, 255), thickness, cv2.LINE_AA)
-        cv2.addWeighted(ink, strength, region, 1.0 - strength, 0, dst=region)
+                self._stroke(layer, x_pos, y_pos, length, width, INK_COLOR)
+
+        region = out[self.top:self.bottom, self.left:self.right]
+        cv2.addWeighted(layer, strength, region, 1.0 - strength, 0, dst=region)
         return out
-
-    def render(self, age: float) -> np.ndarray:
-        """Disappeared frame (frozen snapshot) + streaks. Streaks hold 0.3s, fade over 0.2s."""
-        return self._draw_streaks(self.disappeared.copy(), age, appearing=False)
-
-    def render_appearing(self, frame: np.ndarray, age: float) -> np.ndarray:
-        """Live frame + streaks, mirrored on release. Same hold/fade timing."""
-        return self._draw_streaks(frame.copy(), age, appearing=True)
 
 
 class GokuTeleportEffect(Effect):
     name = "goku_teleport"
 
     def __init__(self):
-        self.teleport = None      # vanishing snapshot (while active)
-        self.was_active = False
-        self.age = 0.0            # seconds since you vanished
-        self.returning = False    # True while the reappear animation plays
-        self.return_age = 0.0     # seconds since release
-        self.return_streaks = None  # streak layout reused for the reappear
+        self._frozen = None        # backdrop snapshot held while vanished
+        self._burst = None         # line layout for the current vanish
+        self._was_active = False
+        self._gone_for = 0.0       # seconds since the vanish cut
+        self._returning = False    # True during the reappear burst
+        self._return_for = 0.0     # seconds since release
 
-    def _reset_return(self):
-        self.returning = False
-        self.return_age = 0.0
-        self.return_streaks = None
+    def _clear_return(self):
+        self._returning = False
+        self._return_for = 0.0
 
-    def apply(self, frame, background, person_mask, active, dt):
+    def apply(self, frame, background, person_mask, active, dt, raw_frame=None):
         out = frame.copy()
-
         if background is None or person_mask is None:
-            self.teleport = None
-            self.age = 0.0
-            self._reset_return()
-            self.was_active = active
+            self._frozen = None
+            self._burst = None
+            self._gone_for = 0.0
+            self._clear_return()
+            self._was_active = active
             return out
 
-        # Rising edge: you vanish. Snapshot the frame once.
-        if active and not self.was_active:
-            self.age = 0.0
-            self._reset_return()
-            try:
-                self.teleport = _GokuTeleport(frame, background, person_mask)
-            except Exception:
-                self.teleport = None
+        # Rising edge: capture the backdrop once and lay out the burst.
+        if active and not self._was_active:
+            self._gone_for = 0.0
+            self._clear_return()
+            bounds = _person_bounds(_mask_alpha(person_mask))
+            self._burst = _StreakBurst(bounds, frame.shape) if bounds else None
+            self._frozen = background.copy()
 
-        # Falling edge: you come back — same streak animation, mirrored.
-        elif not active and self.was_active:
-            if self.teleport is not None:
-                self.returning = True
-                self.return_age = 0.0
-                try:
-                    fresh = _GokuTeleport(frame, background, person_mask)
-                    self.return_streaks = (
-                        fresh if (fresh.streaks and fresh.streak_area is not None)
-                        else self.teleport
-                    )
-                except Exception:
-                    self.return_streaks = self.teleport
-                self.teleport = None
-                self.age = 0.0
+        # Falling edge: hand the same layout to the return burst.
+        elif not active and self._was_active:
+            if self._frozen is not None:
+                if self._burst is None:
+                    bounds = _person_bounds(_mask_alpha(person_mask))
+                    if bounds:
+                        self._burst = _StreakBurst(bounds, frame.shape)
+                self._returning = self._burst is not None
+                self._return_for = 0.0
+            self._frozen = None
+            self._gone_for = 0.0
 
-        self.was_active = active
+        self._was_active = active
 
         if active:
-            if self.teleport is None:
+            if self._frozen is None:
                 return out
-            # You are gone. Streaks drift up, hold 0.3s, then fade out.
-            self.age += dt
-            return self.teleport.render(self.age)
+            self._gone_for += dt
+            if self._burst is None:
+                return self._frozen.copy()
+            return self._burst.render(self._frozen, self._gone_for, rising=True)
 
-        # Reappear animation (Force Off): live frame + streaks drifting
-        # down into you, same 0.3s hold + 0.2s fade as vanishing.
-        if self.returning:
-            self.return_age += dt
-            total = STREAK_HOLD_SECONDS + STREAK_FADE_SECONDS
-            if self.return_age >= total or self.return_streaks is None:
-                self._reset_return()
+        if self._returning:
+            self._return_for += dt
+            if self._return_for >= BURST_TOTAL_SECONDS or self._burst is None:
+                self._clear_return()
                 return out
-            try:
-                return self.return_streaks.render_appearing(frame, self.return_age)
-            except Exception:
-                self._reset_return()
-                return out
+            return self._burst.render(frame, self._return_for, rising=False)
 
-        # Idle: normal live frame, no animation.
-        self.teleport = None
-        self.age = 0.0
         return out
