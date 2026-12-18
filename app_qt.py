@@ -15,19 +15,18 @@ composite.
 import os
 
 # Silence OpenCV's chatty probe warnings before cv2 is imported anywhere
-# (we also never blindly open non-capture devices, see ``_v4l2_info``).
+# (we also never blindly open non-capture devices, see ``platform_layer``).
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
 import sys
-import re
 import time
-import shutil
 import threading
 import json
-import subprocess
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import urllib.parse
+
+import platform_layer
 
 if os.environ.get("WAYLAND_DISPLAY") and "QT_QPA_PLATFORM" not in os.environ:
     os.environ["QT_QPA_PLATFORM"] = "wayland"
@@ -56,7 +55,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
     QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
-    QHeaderView,
+    QHeaderView, QSizePolicy,
 )
 from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject
@@ -214,40 +213,9 @@ def _tint_pixmap(pix: QPixmap, color_hex: str, size: int = 20) -> QPixmap:
     return tinted
 
 
-def _v4l2_info(path: str):
-    """Return ``(driver_name, is_video_capture)`` via ``VIDIOC_QUERYCAP``.
-
-    ``is_video_capture`` is ``None`` when the ioctl is unavailable.  This is
-    what keeps us from opening metadata-only nodes such as ``/dev/video1``
-    (the second node of a UVC webcam), which otherwise spew OpenCV/ffmpeg
-    "Not a video capture device" spam and false-positive as cameras.
-    """
-    try:
-        import ctypes
-        import fcntl
-        import struct
-
-        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            buf = ctypes.create_string_buffer(104)
-            fcntl.ioctl(fd, 0x80685600, buf, True)  # VIDIOC_QUERYCAP
-            driver = buf.raw[0:16].split(b"\0")[0].decode(errors="ignore")
-            _version, capabilities, device_caps = struct.unpack_from("<III", buf.raw, 80)
-            effective = device_caps if capabilities & 0x80000000 else capabilities
-            return driver, bool(effective & 0x00000001)  # V4L2_CAP_VIDEO_CAPTURE
-        finally:
-            os.close(fd)
-    except Exception:
-        return None, None
-
-
 def _find_vcam_device() -> str:
-    """First v4l2loopback node, falling back to the historical default."""
-    for dev in sorted(Path("/dev").glob("video*")):
-        driver, _is_cap = _v4l2_info(str(dev))
-        if driver == "v4l2 loopback":
-            return str(dev)
-    return "/dev/video10"
+    """Platform default virtual-camera device (see ``platform_layer``)."""
+    return platform_layer.find_vcam_device()
 
 
 def _load_settings() -> dict:
@@ -261,6 +229,9 @@ def _load_settings() -> dict:
         "chroma_similarity": 0.35,           # 0..1
         "chroma_key_rgb": [0, 255, 0],
         "fade_seconds": 1.0,
+        "transform_fade_seconds": 0.45,      # Transform PNG's own fade (s)
+        "transform_size_percent": 100,       # Transform PNG size multiplier %
+        "transform_anchor_mode": "auto",     # "auto" | "bottom" | "middle"
     }
     try:
         if os.path.exists(SETTINGS_FILE):
@@ -287,32 +258,12 @@ def _play_sound_file(path: str) -> bool:
     rapid clicks on a soundboard button re-trigger playback immediately
     even while a previous instance is still playing.
     """
-    if not path or not os.path.exists(path):
-        return False
-    candidates = [
-        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path],
-        ["pw-play", path],
-        ["play", path],
-        ["paplay", path],
-    ]
-    for cmd in candidates:
-        exe = shutil.which(cmd[0])
-        if exe is None:
-            continue
-        if cmd[0] == "paplay" and not str(path).lower().endswith(".wav"):
-            continue  # paplay only handles WAV
-        try:
-            proc = subprocess.Popen(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-            )
-        except Exception:
-            continue
+    def _register(proc):
         with _sound_lock:
             _sound_procs.append(proc)
         _prune_sound_procs()
-        return True
-    return False
+
+    return platform_layer.play_sound_file(path, _register)
 
 
 def _stop_all_sounds():
@@ -402,14 +353,14 @@ class AyecamWorker(QObject):
     def run(self):
         st = self.state
         stop_event = st["stop_event"]
-        cap = cv2.VideoCapture(st["camera_index"], cv2.CAP_V4L2)
+        cap = platform_layer.open_camera(st["camera_index"])
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, st["width"])
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, st["height"])
         cap.set(cv2.CAP_PROP_FPS, st["fps"])
         cam = None
         try:
             if not cap.isOpened():
-                self._log(f"ERROR: could not open camera /dev/video{st['camera_index']}")
+                self._log(f"ERROR: could not open camera {platform_layer.camera_label(st['camera_index'])}")
                 return
 
             def make_base_options(model):
@@ -442,7 +393,11 @@ class AyecamWorker(QObject):
                 self._log(f"ERROR initializing MediaPipe: {exc}")
                 st["models_ready"] = False
 
+            # Try to open the virtual camera at the configured resolution.
+            # If that fails (e.g., the physical camera provides a different size),
+            # we will retry later with the actual frame dimensions.
             has_vcam = False
+            cam = None
             try:
                 cam = pyvirtualcam.Camera(
                     width=st["width"], height=st["height"], fps=st["fps"],
@@ -464,7 +419,8 @@ class AyecamWorker(QObject):
                     time.sleep(0.01)
                     continue
                 frame = cv2.flip(frame, 1)  # selfie view
-                self._process_frame(frame, t0, cam if has_vcam else None)
+                st["vcam"] = cam if has_vcam else None
+                self._process_frame(frame, t0)
         except Exception as exc:  # pragma: no cover - device errors etc.
             self._log(f"ERROR: {exc}")
         finally:
@@ -478,14 +434,22 @@ class AyecamWorker(QObject):
             self._log("Stopped.")
             self.finished_signal.emit()
 
-    def _process_frame(self, frame, t0, cam=None):
+    def _process_frame(self, frame, t0):
         st = self.state
+        cam = st.get("vcam")
         person_mask = None
         detected_gesture = None
         dt = t0 - self.last_frame_time
         self.last_frame_time = t0
         if dt <= 0 or dt > 0.5:
             dt = 1.0 / st["fps"]
+
+        # Track actual FPS (exponential moving average)
+        inst_fps = 1.0 / dt if dt > 0 else st["fps"]
+        if "actual_fps" not in st:
+            st["actual_fps"] = inst_fps
+        else:
+            st["actual_fps"] = st["actual_fps"] * 0.9 + inst_fps * 0.1
 
         timestamp_ms = int(time.monotonic() * 1000)
         now = time.monotonic()
@@ -550,6 +514,17 @@ class AyecamWorker(QObject):
         st["gesture_status"] = (f"Hand: {st['last_detected_gesture']}"
                                  if st["last_detected_gesture"] else "Hand: not detected")
 
+        # Live Transform PNG anchor indicator: run this cheap probe every
+        # frame even when the effect is not active, so the UI can show
+        # standing vs sitting before you toggle the effect.
+        try:
+            _tx_probe = st["loader"].instances.get("transform_png")
+            if _tx_probe is not None and hasattr(_tx_probe, "_probe_anchor"):
+                _tx_probe._probe_anchor(person_mask, frame.shape)
+                st["transform_status"] = getattr(_tx_probe, "anchor_status", "") or ""
+        except Exception:
+            pass
+
         # --- gesture debounce / toggle logic (identical to app.py) ---
         for gesture in gesture_list:
             s = gesture_state[gesture]
@@ -611,7 +586,7 @@ class AyecamWorker(QObject):
         def _effect_priority(name):
             if name == "face_pixelate":
                 return 0
-            if name in ("face_overlay", "full_overlay"):
+            if name in ("face_overlay", "full_overlay", "transform_png"):
                 return 2
             return 1
 
@@ -687,6 +662,9 @@ class AyecamWorker(QObject):
                 self._log("Background captured (median frame).")
 
         # On-screen gesture feedback (preview only, not the cam output)
+        # Always show FPS; show gesture line only when a gesture is detected
+        fps_val = st.get("actual_fps", st["fps"])
+        lines = [f"FPS: {fps_val:.1f}"]
         if st["last_detected_gesture"]:
             active_bindings = [
                 g for g in gesture_list
@@ -697,11 +675,27 @@ class AyecamWorker(QObject):
             if st["last_detected_gesture"] in active_bindings:
                 tag += " → EFFECT ACTIVE" if gesture_state.get(
                     st["last_detected_gesture"], {}).get("pressed", False) else " → bound"
-            self._draw_overlay(preview_frame, f"GESTURE: {tag}")
+            lines.append(f"Gesture: {tag}")
+        self._draw_top_left_overlay(preview_frame, lines)
 
         # --- virtual cam output (RGB) — clean, no UI overlays, no keying ---
         if cam is not None:
-            cam.send(cv2.cvtColor(out, cv2.COLOR_BGR2RGB))
+            try:
+                # Resize output to match virtual camera resolution if needed
+                vcam_w, vcam_h = cam.width, cam.height
+                if out.shape[1] != vcam_w or out.shape[0] != vcam_h:
+                    out_vcam = cv2.resize(out, (vcam_w, vcam_h), interpolation=cv2.INTER_LINEAR)
+                else:
+                    out_vcam = out
+                cam.send(cv2.cvtColor(out_vcam, cv2.COLOR_BGR2RGB))
+            except Exception as exc:
+                self._log(f"Virtual camera send error ({exc}) — disabling vcam")
+                try:
+                    cam.close()
+                except Exception:
+                    pass
+                cam = None
+                st["vcam"] = None
 
         # --- greenscreen selector preview (UI only) ---
         if st.get("selector_mode") == "greenscreen":
@@ -762,6 +756,20 @@ class AyecamWorker(QObject):
         cv2.rectangle(frame, (x - 10, y - th - 10), (x + tw + 10, y + 10), (0, 0, 0), -1)
         cv2.putText(frame, text, (x, y), font, 1.0, (0, 255, 255), 2, cv2.LINE_AA)
 
+    @staticmethod
+    def _draw_top_left_overlay(frame, lines, font_scale=0.5, color=(255, 255, 255), thickness=1, margin=10, line_spacing=4):
+        """Draw multiple lines of text at top-left of frame (no background)."""
+        if not lines:
+            return
+        h, w = frame.shape[:2]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        y = margin
+        for text in lines:
+            (tw, th), _ = cv2.getTextSize(text, font, font_scale, thickness)
+            x = margin
+            cv2.putText(frame, text, (x, y + th), font, font_scale, color, thickness, cv2.LINE_AA)
+            y += th + line_spacing
+
 
 # ---------------------------------------------------------------------------
 # main window
@@ -777,6 +785,7 @@ class AyecamQt(QMainWindow):
         "face_pixelate": "Face Pixelate",
         "face_overlay": "Face Overlay",
         "full_overlay": "Full Overlay",
+        "transform_png": "Transform PNG",
     }
 
     def __init__(self):
@@ -803,6 +812,27 @@ class AyecamQt(QMainWindow):
         self.loader = EffectLoader()
         self.effect_names = self.loader.reload()
 
+        # Apply saved Transform PNG size, anchor mode and fade.
+        _tx_eff = self.loader.instances.get("transform_png")
+        if _tx_eff is not None:
+            if hasattr(_tx_eff, "size_scale"):
+                try:
+                    _tx_eff.size_scale = max(50, min(300, int(self.settings.get("transform_size_percent", 100)))) / 100.0
+                except (TypeError, ValueError):
+                    pass
+            if hasattr(_tx_eff, "anchor_mode"):
+                _amode = str(self.settings.get("transform_anchor_mode", "auto"))
+                _tx_eff.anchor_mode = _amode if _amode in ("auto", "bottom", "middle") else "auto"
+            if hasattr(_tx_eff, "fade_seconds"):
+                try:
+                    # Transform PNG has its own fade control (falls back to
+                    # the shared overlay fade for older settings files).
+                    _tx_fade = self.settings.get("transform_fade_seconds",
+                                                 self.settings.get("fade_seconds", 0.45))
+                    _tx_eff.fade_seconds = float(_tx_fade)
+                except (TypeError, ValueError):
+                    pass
+
         # --- sounds ---
         self.sounds = {}
         self.effect_sounds = {}
@@ -828,6 +858,7 @@ class AyecamQt(QMainWindow):
             "bg_frames": [],
             "bg_status": "Background: not captured",
             "gesture_status": "Hand: not detected",
+            "transform_status": "",
             "last_detected_gesture": None,
             "last_detected_time": 0.0,
             "latest_preview": None,
@@ -871,26 +902,7 @@ class AyecamQt(QMainWindow):
     # ------------------------------------------------------------------ utils
 
     def _find_cameras(self):
-        cams = []
-        for dev in sorted(Path("/dev").glob("video*")):
-            m = re.match(r"video(\d+)$", dev.name)
-            if not m:
-                continue
-            idx = int(m.group(1))
-            driver, is_capture = _v4l2_info(str(dev))
-            if driver == "v4l2 loopback":
-                continue
-            if is_capture is False:
-                continue  # metadata-only node etc. — never probe it
-            if is_capture is None:
-                # ioctl unavailable: fall back to an explicit V4L2 probe
-                cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
-                ok = cap.isOpened()
-                cap.release()
-                if not ok:
-                    continue
-            cams.append(idx)
-        return cams
+        return platform_layer.find_cameras()
 
     def _log(self, message: str):
         print(message, flush=True)
@@ -977,7 +989,16 @@ class AyecamQt(QMainWindow):
         self.tabs.tabBar().update()
 
     def _add_tab(self, widget, icon_name, label):
-        idx = self.tabs.addTab(widget, QIcon(), "")
+        # Wrap each tab in a scroll area so its contents keep their natural
+        # height and scroll vertically instead of being squeezed/pinched
+        # into whatever height the window happens to have. widgetResizable
+        # lets the content still stretch to fill a taller window.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(widget)
+        idx = self.tabs.addTab(scroll, QIcon(), "")
         self.tabs.setTabToolTip(idx, label)
 
         base = Path(HERE) / "icons" / "material"
@@ -1007,8 +1028,6 @@ class AyecamQt(QMainWindow):
         self.preview_label.setStyleSheet("background-color: #000; color: #fff;")
         self.preview_label.setScaledContents(False)
         left_layout.addWidget(self.preview_label, 1)
-        self.gesture_status_label = QLabel("Hand: not detected")
-        left_layout.addWidget(self.gesture_status_label)
         layout.addWidget(left, 3)
 
         # ---- tabbed controls (right) ----
@@ -1039,7 +1058,7 @@ class AyecamQt(QMainWindow):
         cam_row.addWidget(QLabel("Input:"))
         self.cam_combo = QComboBox()
         for c in self.available_cameras:
-            self.cam_combo.addItem(f"/dev/video{c}", c)
+            self.cam_combo.addItem(platform_layer.camera_label(c), c)
         if not self.available_cameras:
             self.cam_combo.addItem("(no cameras found)", -1)
         cam_row.addWidget(self.cam_combo, 1)
@@ -1059,9 +1078,20 @@ class AyecamQt(QMainWindow):
         qx_lay = QVBoxLayout(qx)
         qx_lay.addWidget(QLabel("Quick Toggles"))
         for name in ("goku_teleport", "face_pixelate"):
+            row = QHBoxLayout()
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
-            qx_lay.addWidget(btn)
+            row.addWidget(btn)
+            if name == "face_pixelate":
+                # Pixel block size dropdown (16/32/64) — updates preview live.
+                row.addWidget(QLabel("Pixel size:"))
+                self.pixel_size_combo = QComboBox()
+                self.pixel_size_combo.addItems(["8", "16", "32", "64"])
+                self.pixel_size_combo.setCurrentText("32")
+                self.pixel_size_combo.currentTextChanged.connect(
+                    self._on_pixel_size_changed)
+                row.addWidget(self.pixel_size_combo)
+            qx_lay.addLayout(row)
             self._toggle_buttons[name] = btn
         release_btn = QPushButton("Release All")
         release_btn.clicked.connect(self._release_all_effects)
@@ -1090,6 +1120,73 @@ class AyecamQt(QMainWindow):
         fade_row.addStretch(1)
         ov_lay.addLayout(fade_row)
         t.addWidget(ov)
+
+        # Transform PNG gets its own panel (toggle, image, size, anchor,
+        # and its own fade) so it stays separate from the shared overlays.
+        tx = QFrame()
+        tx_lay = QVBoxLayout(tx)
+        tx_lay.addWidget(QLabel("Transform PNG"))
+        _tx_btn = QPushButton(f"{self.TOGGLE_LABELS['transform_png']}: OFF")
+        _tx_btn.clicked.connect(
+            lambda _c=False: self._toggle_effect("transform_png"))
+        tx_lay.addWidget(_tx_btn)
+        self._toggle_buttons["transform_png"] = _tx_btn
+        transform_pick_btn = QPushButton("Pick Transform Image")
+        transform_pick_btn.clicked.connect(self._pick_transform_image)
+        tx_lay.addWidget(transform_pick_btn)
+        # Transform PNG size: multiplier on the silhouette fit (100% = as-is).
+        size_row = QHBoxLayout()
+        size_row.addWidget(QLabel("Transform PNG size:"))
+        self.transform_size_slider = QSlider(Qt.Orientation.Horizontal)
+        self.transform_size_slider.setRange(50, 300)
+        self.transform_size_slider.setSingleStep(1)
+        self.transform_size_slider.setPageStep(10)
+        _pct = int(self.settings.get("transform_size_percent", 100))
+        self.transform_size_slider.setValue(max(50, min(300, _pct)))
+        size_row.addWidget(self.transform_size_slider, 1)
+        self.transform_size_spin = QSpinBox()
+        self.transform_size_spin.setRange(50, 300)
+        self.transform_size_spin.setSuffix("%")
+        self.transform_size_spin.setValue(max(50, min(300, _pct)))
+        self.transform_size_spin.setFixedWidth(72)
+        size_row.addWidget(self.transform_size_spin)
+        tx_lay.addLayout(size_row)
+        self.transform_size_slider.valueChanged.connect(self._on_transform_size_changed)
+        self.transform_size_spin.valueChanged.connect(self._on_transform_size_changed)
+        # Anchor override + live indicator. Auto: silhouette touches no
+        # frame edge = standing -> bottom; touches any edge = sitting ->
+        # middle. Manual Bottom/Middle override the guess.
+        anchor_row = QHBoxLayout()
+        anchor_row.addWidget(QLabel("Anchor:"))
+        self.transform_anchor_combo = QComboBox()
+        self.transform_anchor_combo.addItem("Auto", "auto")
+        self.transform_anchor_combo.addItem("Bottom (standing)", "bottom")
+        self.transform_anchor_combo.addItem("Middle (sitting)", "middle")
+        _amode = str(self.settings.get("transform_anchor_mode", "auto"))
+        _idx = self.transform_anchor_combo.findData(_amode)
+        if _idx >= 0:
+            self.transform_anchor_combo.setCurrentIndex(_idx)
+        self.transform_anchor_combo.currentIndexChanged.connect(
+            self._on_transform_anchor_changed)
+        anchor_row.addWidget(self.transform_anchor_combo, 1)
+        tx_lay.addLayout(anchor_row)
+        self.transform_anchor_label = QLabel("Anchor: no person detected")
+        self.transform_anchor_label.setWordWrap(True)
+        tx_lay.addWidget(self.transform_anchor_label)
+        # Transform PNG's own fade, independent of the shared overlay fade.
+        tx_fade_row = QHBoxLayout()
+        tx_fade_row.addWidget(QLabel("Fade seconds:"))
+        self.transform_fade_spin = QDoubleSpinBox()
+        self.transform_fade_spin.setRange(0.0, 10.0)
+        self.transform_fade_spin.setSingleStep(0.1)
+        self.transform_fade_spin.setValue(float(
+            self.settings.get("transform_fade_seconds",
+                              self.settings.get("fade_seconds", 0.45))))
+        self.transform_fade_spin.valueChanged.connect(self._on_transform_fade_changed)
+        tx_fade_row.addWidget(self.transform_fade_spin)
+        tx_fade_row.addStretch(1)
+        tx_lay.addLayout(tx_fade_row)
+        t.addWidget(tx)
 
         bg = QFrame()
         bg_lay = QVBoxLayout(bg)
@@ -1213,13 +1310,20 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
-        t.addWidget(QLabel("Click a sound to play it. Click rapidly to re-trigger — "
-                           "each click starts a fresh playback."))
+        intro = QLabel("Click a sound to play it. Click rapidly to re-trigger — "
+                       "each click starts a fresh playback.")
+        intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t.addWidget(intro)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self.soundboard_host = QWidget()
         self.soundboard_grid = QGridLayout(self.soundboard_host)
         self.soundboard_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # Keep long sound names from forcing the grid (and tab) wider than
+        # the pane: clip/ellipsis instead of overflowing to the right.
+        self.soundboard_host.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         scroll.setWidget(self.soundboard_host)
         t.addWidget(scroll, 1)
         add_btn = QPushButton("Add Sound...")
@@ -1245,6 +1349,7 @@ class AyecamQt(QMainWindow):
             return
         for i, name in enumerate(sorted(self.sounds.keys())):
             btn = QPushButton(name)
+            btn.setToolTip(name)
             # No debounce/disabling: spam-clicks spawn overlapping playback.
             btn.clicked.connect(lambda _c=False, n=name: self._play_sound_by_name(n))
             grid.addWidget(btn, i // 3, i % 3)
@@ -1262,11 +1367,18 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
-        t.addWidget(QLabel("Assign a sound to each effect. The sound plays when "
-                           "the effect is turned on (via button or gesture)."))
+        intro = QLabel("Assign a sound to each effect. The sound plays when "
+                       "the effect is turned on (via button or gesture).")
+        intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t.addWidget(intro)
         self.sound_assign_table = QTableWidget(0, 2)
         self.sound_assign_table.setHorizontalHeaderLabels(["Effect", "Sound"])
-        self.sound_assign_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Stretch to the pane width (no right overflow); long names shrink
+        # instead of widening the table.
+        hdr = self.sound_assign_table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        hdr.setStretchLastSection(True)
         self.sound_assign_table.verticalHeader().setVisible(False)
         self.sound_assign_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         t.addWidget(self.sound_assign_table, 1)
@@ -1434,7 +1546,7 @@ class AyecamQt(QMainWindow):
         self._save_settings()
 
     def _on_vcam_changed(self):
-        self.settings["vcam_device"] = self.vcam_edit.text().strip() or "/dev/video10"
+        self.settings["vcam_device"] = self.vcam_edit.text().strip() or platform_layer.default_vcam_device()
         self._save_settings()
 
     def _on_selector_changed(self, _idx):
@@ -1555,13 +1667,112 @@ class AyecamQt(QMainWindow):
         if path:
             self._set_overlay_image(path)
 
+    def _set_transform_image(self, path: str, source: str = ""):
+        """Set ONLY the Transform PNG character image.
+
+        Deliberately separate from ``_set_overlay_image`` above: the shared
+        overlay image drives Face Overlay / Full Overlay (``overlay_img``),
+        while this drives Transform PNG via its own ``transform_img`` slot.
+        Picking one never changes the other.
+        """
+        try:
+            img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+            if img is None:
+                self._log(f"Failed to load transform image: {path}")
+                return
+            eff = self.loader.instances.get("transform_png")
+            if eff is not None:
+                eff.transform_img = img
+                # force a fresh silhouette placement on the next activation
+                if hasattr(eff, "_placement"):
+                    eff._placement = None
+            self._log(f"Transform image set{source}: {os.path.basename(path)}")
+        except Exception as exc:
+            self._log(f"Error loading transform image: {exc}")
+
+    def _pick_transform_image(self):
+        path, _filt = QFileDialog.getOpenFileName(
+            self, "Pick transform image", str(Path.home()),
+            "Transparent PNG (*.png);;Image files (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)")
+        if path:
+            self._set_transform_image(path)
+
+    def _on_transform_size_changed(self, value):
+        """Apply the Transform PNG size multiplier (live + saved)."""
+        pct = max(50, min(300, int(value)))
+        self.settings["transform_size_percent"] = pct
+        self._save_settings()
+        eff = self.loader.instances.get("transform_png")
+        if eff is not None and hasattr(eff, "size_scale"):
+            eff.size_scale = pct / 100.0
+            # Recompute placement next frame so the change shows immediately.
+            if hasattr(eff, "_placement"):
+                eff._placement = None
+        # keep slider and spinbox in sync without recursing
+        slider = getattr(self, "transform_size_slider", None)
+        spin = getattr(self, "transform_size_spin", None)
+        for widget in (slider, spin):
+            if widget is not None and widget.value() != pct:
+                widget.blockSignals(True)
+                widget.setValue(pct)
+                widget.blockSignals(False)
+        self._log(f"Transform PNG size set to {pct}%")
+
+    def _on_transform_anchor_changed(self, index):
+        """Apply the manual Transform PNG anchor override (live + saved)."""
+        combo = getattr(self, "transform_anchor_combo", None)
+        if combo is None:
+            return
+        mode = combo.itemData(index) if 0 <= index < combo.count() else None
+        if mode not in ("auto", "bottom", "middle"):
+            mode = "auto"
+        self.settings["transform_anchor_mode"] = mode
+        self._save_settings()
+        eff = self.loader.instances.get("transform_png")
+        if eff is not None and hasattr(eff, "anchor_mode"):
+            eff.anchor_mode = mode
+            # Recompute placement next frame so the change shows immediately.
+            if hasattr(eff, "_placement"):
+                eff._placement = None
+            # Show the override right away, even if the effect is idle.
+            if mode in ("bottom", "middle"):
+                eff._feet = mode
+                eff.anchor_status = f"Anchor: {mode} (manual override)"
+                label = getattr(self, "transform_anchor_label", None)
+                if label is not None:
+                    label.setText(eff.anchor_status)
+                self.state["transform_status"] = eff.anchor_status
+        self._log(f"Transform PNG anchor set to {mode}")
+
     def _on_fade_changed(self, value):
         self._set_fade(float(value), source="studio")
+
+    def _on_pixel_size_changed(self, text):
+        """Update face_pixelate block size live (not saved to settings)."""
+        try:
+            size = int(text)
+        except ValueError:
+            return
+        eff = self.loader.instances.get("face_pixelate")
+        if eff is not None:
+            eff.cell_size = size
+        self._log(f"Face pixelate block size set to {size}")
+
+    def _on_transform_fade_changed(self, value):
+        """Apply Transform PNG's own fade (independent of the overlays)."""
+        val = max(0.0, float(value))
+        self.settings["transform_fade_seconds"] = val
+        self._save_settings()
+        eff = self.loader.instances.get("transform_png")
+        if eff is not None and hasattr(eff, "fade_seconds"):
+            eff.fade_seconds = val
+        self._log(f"Transform PNG fade seconds set to {val}")
 
     def _set_fade(self, val: float, source: str = "studio"):
         val = max(0.0, float(val))
         self.settings["fade_seconds"] = val
         self._save_settings()
+        # Shared overlay fade only — Transform PNG has its own control now.
         for eff_name in ("face_overlay", "full_overlay"):
             eff = self.loader.instances.get(eff_name)
             if eff is not None and hasattr(eff, "fade_seconds"):
@@ -1614,7 +1825,7 @@ class AyecamQt(QMainWindow):
         self.settings["width"] = int(self.settings["width"])
         self.settings["height"] = int(self.settings["height"])
         self.settings["fps"] = int(self.settings["fps"])
-        self.settings["vcam_device"] = self.vcam_edit.text().strip() or "/dev/video10"
+        self.settings["vcam_device"] = self.vcam_edit.text().strip() or platform_layer.default_vcam_device()
         self.state["camera_index"] = int(cam_idx)
         self.state["width"] = int(self.state.get("width", self.settings["width"]))
         self.state["width"] = int(self.settings["width"])
@@ -1635,7 +1846,7 @@ class AyecamQt(QMainWindow):
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.cam_combo.setEnabled(False)
-        self._log(f"Started camera /dev/video{cam_idx}.")
+        self._log(f"Started camera {platform_layer.camera_label(int(cam_idx))}.")
 
     def _stop(self):
         self.state["stop_event"].set()
@@ -1672,14 +1883,24 @@ class AyecamQt(QMainWindow):
                                  Qt.TransformationMode.SmoothTransformation)
             self.preview_label.setPixmap(pix)
 
-        if hasattr(self, "gesture_status_label"):
-            text = st.get("gesture_status", "Hand: not detected")
-            if self.gesture_status_label.text() != text:
-                self.gesture_status_label.setText(text)
         if hasattr(self, "bg_status_label"):
             text = st.get("bg_status", "Background: not captured")
             if self.bg_status_label.text() != text:
                 self.bg_status_label.setText(text)
+
+        # Transform PNG anchor indicator. Auto: no frame-edge contact =
+        # standing -> bottom; any contact = sitting -> middle. Manual
+        # override wins. Prefer the worker-published status.
+        if hasattr(self, "transform_anchor_label"):
+            text = st.get("transform_status") or ""
+            if not text:
+                try:
+                    _tx = self.loader.instances.get("transform_png")
+                    text = getattr(_tx, "anchor_status", None) if _tx is not None else None
+                except Exception:
+                    text = None
+            if text and self.transform_anchor_label.text() != text:
+                self.transform_anchor_label.setText(text)
 
         # sync toggle button labels with forced_effects (also covers API toggles)
         for name, btn in self._toggle_buttons.items():

@@ -1,15 +1,19 @@
 """Face Pixelation Censorship effect for Ayecam.
 
 Detects faces in the frame and applies blocky mosaic censorship pixelation
-to all detected face regions when active.
+to all detected face regions when active. Each face is pixelated with a
+30% padding around the detected box, never the whole body.
 
-Plugin contract (see effects/__init__.py):
+The box is *sticky*: when the detector briefly loses your face (dim
+light, fast movement, a shadow), the box stays at its last place for up
+to ``HOLD_SECONDS`` and only then fades out, and it eases toward fresh
+detections instead of snapping frame to frame — so the pixelation
+doesn't flicker on/off or jitter around your face.
 
-    class FacePixelateEffect(Effect):
-        name = "face_pixelate"
-
-        def apply(self, frame, background, person_mask, active, dt) -> np.ndarray:
-            ...
+To avoid pixelating non-faces, a detection must be seen on
+``CONFIRM_FRAMES`` consecutive frames before it pixelates, far jumps snap
+instead of easing (no trailing box behind fast movement), and boxes
+whose center is off the segmented body are skipped.
 """
 
 import os
@@ -27,6 +31,12 @@ from effect_base import Effect
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(HERE, ".."))
 MODEL_FACE_PATH = os.path.join(PROJECT_ROOT, "face_detector.tflite")
+
+HOLD_SECONDS = 0.75    # keep pixelating the last box this long after losing the face
+MIN_CONFIDENCE = 0.5   # detector threshold; 0.3 fired on non-faces
+SMOOTH_ALPHA = 0.55    # how fast a stored box eases toward a fresh detection
+CONFIRM_FRAMES = 2     # consecutive sightings required before pixelating
+SNAP_DISTANCE = 40.0   # center jump (px) beyond this snaps instead of easing
 
 
 def pixelate_roi(frame: np.ndarray, x: int, y: int, w: int, h: int, cell_size: int = 16) -> np.ndarray:
@@ -55,13 +65,22 @@ class FacePixelateEffect(Effect):
     def __init__(self):
         self.detector = None
         self.cascade = None
+        # Sticky face tracking: stored tracks keyed by an id. Each track is
+        # {"box": (x, y, w, h), "age": seconds since seen, "hits": consecutive
+        # sightings}. Only tracks with hits >= CONFIRM_FRAMES pixelate.
+        self._tracks = {}
+        self._next_track_id = 1
+
+        # Pixel block size for mosaic censorship (16/32/64/etc).
+        self.cell_size = 32
 
         # Try initializing MediaPipe FaceDetector in IMAGE mode first
         if os.path.exists(MODEL_FACE_PATH):
             try:
                 opts = FaceDetectorOptions(
                     base_options=BaseOptions(model_asset_path=MODEL_FACE_PATH),
-                    running_mode=vision.RunningMode.IMAGE
+                    running_mode=vision.RunningMode.IMAGE,
+                    min_detection_confidence=MIN_CONFIDENCE,
                 )
                 self.detector = FaceDetector.create_from_options(opts)
             except Exception as err:
@@ -74,14 +93,84 @@ class FacePixelateEffect(Effect):
             if os.path.exists(cascade_path):
                 self.cascade = cv2.CascadeClassifier(cascade_path)
 
+    def _match_tracks(self, detections, dt):
+        """Merge fresh detections into the sticky track store.
+
+        Each detection is matched to the nearest unmatched track (by center
+        distance, must overlap-ish); matched tracks ease toward the new box
+        (or snap when the jump is large), unmatched detections start
+        tentative tracks, and tracks not seen for longer than HOLD_SECONDS
+        are dropped. Tentative tracks (seen only once) expire quickly so a
+        one-frame false positive never pixelates anything.
+        """
+        step_dt = float(dt) if dt else 0.016
+        for tr in self._tracks.values():
+            tr["age"] += step_dt
+
+        matched = set()
+        for (x, y, w, h) in detections:
+            if w <= 0 or h <= 0:
+                continue
+            cx, cy = x + w / 2.0, y + h / 2.0
+            best_id, best_dist = None, None
+            for tid, tr in self._tracks.items():
+                if tid in matched:
+                    continue
+                tx_, ty_, tw_, th_ = tr["box"]
+                tcx, tcy = tx_ + tw_ / 2.0, ty_ + th_ / 2.0
+                # A real match should still roughly overlap the stored box.
+                if abs(cx - tcx) > max(tw_, w) or abs(cy - tcy) > max(th_, h):
+                    continue
+                dist = abs(cx - tcx) + abs(cy - tcy)
+                if best_dist is None or dist < best_dist:
+                    best_id, best_dist = tid, dist
+            if best_id is None:
+                tid = self._next_track_id
+                self._next_track_id += 1
+                self._tracks[tid] = {
+                    "box": (float(x), float(y), float(w), float(h)),
+                    "age": 0.0,
+                    "hits": 1,
+                    "confirmed": CONFIRM_FRAMES <= 1,
+                }
+            else:
+                tid = best_id
+                ox, oy, ow, oh = self._tracks[tid]["box"]
+                tcx, tcy = ox + ow / 2.0, oy + oh / 2.0
+                jump = max(abs(cx - tcx), abs(cy - tcy))
+                if jump > SNAP_DISTANCE:
+                    # Fast movement: snap to the face instead of trailing
+                    # behind it and pixelating empty space/background.
+                    self._tracks[tid]["box"] = (float(x), float(y), float(w), float(h))
+                else:
+                    a = SMOOTH_ALPHA
+                    self._tracks[tid]["box"] = (
+                        ox + (x - ox) * a, oy + (y - oy) * a,
+                        ow + (w - ow) * a, oh + (h - oh) * a,
+                    )
+                self._tracks[tid]["hits"] += 1
+                if self._tracks[tid]["hits"] >= CONFIRM_FRAMES:
+                    self._tracks[tid]["confirmed"] = True
+            matched.add(tid)
+            self._tracks[tid]["age"] = 0.0
+
+        for tid in list(self._tracks):
+            tr = self._tracks[tid]
+            limit = HOLD_SECONDS if tr.get("confirmed", False) else 0.15
+            if tr["age"] > limit:
+                del self._tracks[tid]
+
     def apply(self, frame: np.ndarray, background: np.ndarray, person_mask: np.ndarray, active: bool, dt: float, raw_frame=None) -> np.ndarray:
         if not active:
+            # Forget faces while off so re-enabling starts clean.
+            self._tracks.clear()
             return frame
 
         out = frame.copy()
         H, W = out.shape[:2]
 
         # --- Detect faces on the clean raw frame, not the overlaid one ---
+        # face_pixelate needs ``raw_frame`` to find real user faces.
         if raw_frame is not None:
             detect_frame = raw_frame.copy()
         else:
@@ -96,8 +185,12 @@ class FacePixelateEffect(Effect):
                 mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 res = self.detector.detect(mp_img)
                 for det in res.detections:
+                    if det.categories and det.categories[0].score < MIN_CONFIDENCE:
+                        continue
                     bb = det.bounding_box
                     x, y, w, h = int(bb.origin_x), int(bb.origin_y), int(bb.width), int(bb.height)
+                    if w <= 0 or h <= 0:
+                        continue
                     detected_faces.append((x, y, w, h))
             except Exception as err:
                 print(f"[face_pixelate] MediaPipe FaceDetector error: {err}")
@@ -115,21 +208,34 @@ class FacePixelateEffect(Effect):
             except Exception:
                 pass
 
-        # Pixelate only the detected face regions on the output
-        for (x, y, w, h) in detected_faces:
-            # Expand 30% as before
-            pad_x = int(w * 0.3)
-            pad_y = int(h * 0.3)
-            x0 = max(0, x - pad_x)
-            y0 = max(0, y - pad_y)
-            x1 = min(W, x + w + pad_x)
-            y1 = min(H, y + h + pad_y)
-            if x1 > x0 and y1 > y0:
-                roi = out[y0:y1, x0:x1]
-                small_h = max(1, roi.shape[0] // 16)
-                small_w = max(1, roi.shape[1] // 16)
-                small = cv2.resize(roi, (small_w, small_h), interpolation=cv2.INTER_AREA)
-                pixelated = cv2.resize(small, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_NEAREST)
-                out[y0:y1, x0:x1] = pixelated
+        # Sticky tracking: keep pixelating the last known box briefly when
+        # detection drops (dark/hard-to-see frames), instead of flickering.
+        self._match_tracks(detected_faces, dt)
+        boxes = []
+        for tr in self._tracks.values():
+            if not tr.get("confirmed", False):
+                # Tentative tracks (seen only once) never censor.
+                continue
+            if person_mask is not None:
+                # Skip boxes whose center is off the segmented person body.
+                cx = tr["box"][0] + tr["box"][2] / 2.0
+                cy = tr["box"][1] + tr["box"][3] / 2.0
+                ci, cj = int(round(cx)), int(round(cy))
+                alpha = person_mask[cj, ci] if 0 <= cj < person_mask.shape[0] and 0 <= ci < person_mask.shape[1] else 0
+                if not alpha:
+                    continue
+            boxes.append((int(round(tr["box"][0])), int(round(tr["box"][1])),
+                          int(round(tr["box"][2])), int(round(tr["box"][3]))))
+
+        # Pixelate every tracked face region with the original 30% padding —
+        # face-sized area only, never the whole body.
+        if not boxes:
+            # No confirmed face boxes – fallback to pixelate the entire frame for privacy.
+            pixelate_roi(out, 0, 0, W, H, cell_size=self.cell_size)
+        else:
+            for (x, y, w, h) in boxes:
+                pad_x = int(w * 0.3)
+                pad_y = int(h * 0.3)
+                pixelate_roi(out, x - pad_x, y - pad_y, w + 2 * pad_x, h + 2 * pad_y, cell_size=self.cell_size)
 
         return out
