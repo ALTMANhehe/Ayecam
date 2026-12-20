@@ -55,10 +55,10 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
     QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
-    QHeaderView, QSizePolicy, QRect,
+    QHeaderView, QSizePolicy,
 )
 from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app as backend
