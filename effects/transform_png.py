@@ -117,6 +117,7 @@ class TransformPngEffect(Effect):
         self._alpha = 0.0         # 0 = fully live, 1 = fully transformed
         self._bg_snapshot = None  # frozen captured background
         self._placement = None    # (tx, ty, tw, th) PNG rect, may overflow frame
+        self.manual_offset = (0.0, 0.0)  # (x, y) offset in frame pixels, applied on top of auto placement
 
     # -------------------------------------------------------------- sizing
 
@@ -178,26 +179,27 @@ class TransformPngEffect(Effect):
         if anchor == "middle":
             # Cropped (sitting): scale to the visible width (never squashed
             # into the visible height) and align the PNG with the part of
-            # the body that is actually in frame, so it is cropped in the
-            # same proportion as you instead of showing its middle band:
-            #   * feet cut off (touches bottom, head clear): the PNG's head
-            #     lines up with your head, its lower body below the frame;
-            #   * head cut off (touches top, feet clear): the PNG's feet
-            #     line up with yours, its head above the frame;
-            #   * cropped at both ends: center on your visible body.
+            # your body that is actually in frame, so it is cropped the same
+            # way you are instead of showing its middle band:
+            #   * your feet cut off (touches bottom edge): PNG's head lines
+            #     up with your head, its lower body overflows below screen;
+            #   * your head cut off (touches top edge): PNG's feet line up
+            #     with yours, its head overflows above screen;
+            #   * cropped at both ends: PNG centered on your visible body.
             tw = float(bw)
             th = img_h * (tw / img_w)
             tx = center_x - tw / 2.0
             if touches_bottom and not touches_top:
-                ty = float(y)
+                ty = float(y)                 # head aligned, overflow below
                 v_anchor = "top"
-                align = "feet cropped — PNG head aligned with yours"
+                align = "feet cropped — PNG head aligned with yours, body overflows below"
             elif touches_top and not touches_bottom:
-                ty = float(y + bh) - th
+                ty = float(y + bh) - th       # feet aligned, overflow above
                 v_anchor = "bottom"
-                align = "head cropped — PNG feet aligned with yours"
+                align = "head cropped — PNG feet aligned with yours, head overflows above"
             else:
-                ty = (y + bh / 2.0) - th / 2.0
+                ty = (y + bh / 2.0) - th / 2.0  # centered on visible body
+                v_anchor = "center"
                 align = "cropped both ends — PNG centered on your visible body"
             self.anchor_status = (
                 f"Anchor: middle ({source}) — {align}")
@@ -241,6 +243,9 @@ class TransformPngEffect(Effect):
                 th *= factor
                 tx = center_x - tw / 2.0
                 ty = anchor_y - th
+        # Apply the manual drag offset on top of the auto placement.
+        tx += self.manual_offset[0]
+        ty += self.manual_offset[1]
         return (tx, ty, tw, th)
 
     def _probe_anchor(self, person_mask, frame_shape):
@@ -276,6 +281,15 @@ class TransformPngEffect(Effect):
                 "no frame edge, feet visible) — PNG will stand on your feet")
         else:
             self.anchor_status = "Anchor: no person detected"
+
+    def set_manual_offset(self, x: float, y: float):
+        """Set a manual (x, y) offset in frame pixels applied on top of the
+        auto-computed placement, so you can drag the PNG wherever you want.
+        """
+        try:
+            self.manual_offset = (float(x), float(y))
+        except (TypeError, ValueError):
+            self.manual_offset = (0.0, 0.0)
 
     def _capture(self, frame, background, person_mask):
         """Freeze the backdrop and placement for this transformation."""

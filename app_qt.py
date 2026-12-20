@@ -55,10 +55,10 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
     QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
-    QHeaderView, QSizePolicy,
+    QHeaderView, QSizePolicy, QRect,
 )
-from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject
+from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app as backend
@@ -305,9 +305,13 @@ class CenteredTabBar(QTabBar):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
+        font = painter.font()
+        font.setPointSize(8)
+        painter.setFont(font)
+
         # Draw each tab pill explicitly via CE_TabBarTabShape instead of
         # QTabBar.paintEvent (which emits the stray top/base line above the
-        # tab strip). Tabs are icon-only so we skip the native label drawing.
+        # tab strip). Tabs show an icon with a short label below it.
         for i in range(self.count()):
             opt = QStyleOptionTab()
             self.initStyleOption(opt, i)
@@ -320,9 +324,22 @@ class CenteredTabBar(QTabBar):
                 pix = dark_px if i == self.currentIndex() else light_px
                 if pix and not pix.isNull():
                     rect = self.tabRect(i)
+                    # icon in the upper portion
+                    icon_h = int(rect.height() * 0.55)
                     x = rect.x() + (rect.width() - pix.width()) // 2
-                    y = rect.y() + (rect.height() - pix.height()) // 2
+                    y = rect.y() + (icon_h - pix.height()) // 2
                     painter.drawPixmap(x, y, pix)
+
+                    # label text below the icon
+                    text = opt.text
+                    if text:
+                        text_rect = QRect(rect.x(), rect.y() + icon_h,
+                                          rect.width(), rect.height() - icon_h)
+                        painter.setPen(
+                            opt.palette.color(QPalette.ColorRole.WindowText))
+                        painter.drawText(text_rect,
+                                         Qt.AlignmentFlag.AlignHCenter |
+                                         Qt.AlignmentFlag.AlignVCenter, text)
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +798,7 @@ class AyecamQt(QMainWindow):
     api_signal = pyqtSignal(str)
 
     TOGGLE_LABELS = {
+        "glitch": "Glitch",
         "goku_teleport": "Goku",
         "face_pixelate": "Face Pixelate",
         "face_overlay": "Face Overlay",
@@ -830,6 +848,14 @@ class AyecamQt(QMainWindow):
                     _tx_fade = self.settings.get("transform_fade_seconds",
                                                  self.settings.get("fade_seconds", 0.45))
                     _tx_eff.fade_seconds = float(_tx_fade)
+                except (TypeError, ValueError):
+                    pass
+            # Apply saved manual drag position (X/Y offset in frame pixels).
+            if hasattr(_tx_eff, "set_manual_offset"):
+                try:
+                    _off_x = int(self.settings.get("transform_offset_x", 0))
+                    _off_y = int(self.settings.get("transform_offset_y", 0))
+                    _tx_eff.set_manual_offset(_off_x, _off_y)
                 except (TypeError, ValueError):
                     pass
 
@@ -885,6 +911,13 @@ class AyecamQt(QMainWindow):
         self._toggle_buttons = {}
         self._gesture_status_items = {}
         self._sound_procs = []
+        self.overlay_path = None
+        self.transform_path = None
+        # Drag-to-reposition state for the Transform PNG on the live preview.
+        self._dragging_tx = False
+        self._drag_start_label_pos = None  # QPoint, where drag started (label coords)
+        self._drag_offset_start = (0.0, 0.0)  # (x, y) offset at drag start
+        self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
 
         self._build_ui()
         self.log_signal.connect(self._append_log_ui)
@@ -895,6 +928,7 @@ class AyecamQt(QMainWindow):
         self._poll_timer.start(33)
 
         self._apply_theme(str(self.settings.get("theme", "Monochrome")))
+        self._refresh_image_previews()
         self._log("Ready. Pick a camera and press Start.")
         self._log("Effects loaded: " + (", ".join(self.effect_names) if self.effect_names else "(none)"))
         self.start_http_api()
@@ -998,7 +1032,7 @@ class AyecamQt(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(widget)
-        idx = self.tabs.addTab(scroll, QIcon(), "")
+        idx = self.tabs.addTab(scroll, QIcon(), label)
         self.tabs.setTabToolTip(idx, label)
 
         base = Path(HERE) / "icons" / "material"
@@ -1027,13 +1061,15 @@ class AyecamQt(QMainWindow):
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setStyleSheet("background-color: #000; color: #fff;")
         self.preview_label.setScaledContents(False)
+        self.preview_label.setMouseTracking(True)
+        self.preview_label.installEventFilter(self)
         left_layout.addWidget(self.preview_label, 1)
         layout.addWidget(left, 3)
 
         # ---- tabbed controls (right) ----
         self.tabs = QTabWidget()
         self.tabs.setTabBar(CenteredTabBar())
-        self.tabs.setMinimumWidth(380)
+        self.tabs.setMinimumWidth(480)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
 
@@ -1077,7 +1113,7 @@ class AyecamQt(QMainWindow):
         qx = QFrame()
         qx_lay = QVBoxLayout(qx)
         qx_lay.addWidget(QLabel("Quick Toggles"))
-        for name in ("goku_teleport", "face_pixelate"):
+        for name in ("goku_teleport", "face_pixelate", "glitch"):
             row = QHBoxLayout()
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
@@ -1109,6 +1145,16 @@ class AyecamQt(QMainWindow):
         pick_btn = QPushButton("Pick Overlay Image")
         pick_btn.clicked.connect(self._pick_overlay_image)
         ov_lay.addWidget(pick_btn)
+        # Live preview of the shared overlay image (Face Overlay / Full Overlay).
+        # Vertical layout with a capped box: the pixmap never widens the panel,
+        # and the caption wraps underneath instead of adding to the row width.
+        ov_lay.addWidget(QLabel("Preview:"))
+        self.overlay_preview_label = self._make_preview_label()
+        ov_lay.addWidget(self.overlay_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.overlay_caption = QLabel("No overlay image selected")
+        self.overlay_caption.setWordWrap(True)
+        self.overlay_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        ov_lay.addWidget(self.overlay_caption)
         fade_row = QHBoxLayout()
         fade_row.addWidget(QLabel("Fade seconds:"))
         self.fade_spin = QDoubleSpinBox()
@@ -1134,6 +1180,16 @@ class AyecamQt(QMainWindow):
         transform_pick_btn = QPushButton("Pick Transform Image")
         transform_pick_btn.clicked.connect(self._pick_transform_image)
         tx_lay.addWidget(transform_pick_btn)
+        # Live preview of the Transform PNG image (separate slot from the
+        # shared overlay image). Fixed-size box, caption below, so picking
+        # an image never changes the panel width.
+        tx_lay.addWidget(QLabel("Preview:"))
+        self.transform_preview_label = self._make_preview_label()
+        tx_lay.addWidget(self.transform_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.transform_caption = QLabel("No transform image selected")
+        self.transform_caption.setWordWrap(True)
+        self.transform_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        tx_lay.addWidget(self.transform_caption)
         # Transform PNG size: multiplier on the silhouette fit (100% = as-is).
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel("Transform PNG size:"))
@@ -1173,6 +1229,36 @@ class AyecamQt(QMainWindow):
         self.transform_anchor_label = QLabel("Anchor: no person detected")
         self.transform_anchor_label.setWordWrap(True)
         tx_lay.addWidget(self.transform_anchor_label)
+        # Manual drag position: X/Y offset in frame pixels applied on top of
+        # the auto-computed placement, so you can move the PNG wherever you
+        # want (including partially off-screen).
+        offset_row = QHBoxLayout()
+        offset_row.addWidget(QLabel("Position X:"))
+        self.transform_offset_x_spin = QSpinBox()
+        self.transform_offset_x_spin.setRange(-4096, 4096)
+        self.transform_offset_x_spin.setSingleStep(10)
+        self.transform_offset_x_spin.setValue(int(
+            self.settings.get("transform_offset_x", 0)))
+        self.transform_offset_x_spin.setFixedWidth(90)
+        offset_row.addWidget(self.transform_offset_x_spin)
+        offset_row.addWidget(QLabel("Position Y:"))
+        self.transform_offset_y_spin = QSpinBox()
+        self.transform_offset_y_spin.setRange(-4096, 4096)
+        self.transform_offset_y_spin.setSingleStep(10)
+        self.transform_offset_y_spin.setValue(int(
+            self.settings.get("transform_offset_y", 0)))
+        self.transform_offset_y_spin.setFixedWidth(90)
+        offset_row.addWidget(self.transform_offset_y_spin)
+        reset_btn = QPushButton("Reset position")
+        reset_btn.setFixedWidth(100)
+        reset_btn.clicked.connect(self._on_transform_offset_reset)
+        offset_row.addWidget(reset_btn)
+        offset_row.addStretch(1)
+        tx_lay.addLayout(offset_row)
+        self.transform_offset_x_spin.valueChanged.connect(
+            self._on_transform_offset_changed)
+        self.transform_offset_y_spin.valueChanged.connect(
+            self._on_transform_offset_changed)
         # Transform PNG's own fade, independent of the shared overlay fade.
         tx_fade_row = QHBoxLayout()
         tx_fade_row.addWidget(QLabel("Fade seconds:"))
@@ -1194,6 +1280,16 @@ class AyecamQt(QMainWindow):
         bg_btn = QPushButton("Recapture Background")
         bg_btn.clicked.connect(self._request_bg_capture)
         bg_lay.addWidget(bg_btn)
+        # Live preview of the captured background snapshot used as the plate
+        # behind the person for Goku/Glitch and Transform PNG. Fixed-size
+        # box so recapture never changes the panel width.
+        bg_lay.addWidget(QLabel("Preview:"))
+        self.background_preview_label = self._make_preview_label()
+        bg_lay.addWidget(self.background_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.background_caption = QLabel("Background: not captured")
+        self.background_caption.setWordWrap(True)
+        self.background_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        bg_lay.addWidget(self.background_caption)
         self.bg_status_label = QLabel("Background: not captured")
         bg_lay.addWidget(self.bg_status_label)
         t.addWidget(bg)
@@ -1608,6 +1704,7 @@ class AyecamQt(QMainWindow):
             self.effects_label.setText(f"Effects: {len(names)} loaded")
         self._log("Effects reloaded: " + (", ".join(names) if names else "(none)"))
         self._rebuild_gesture_rows()
+        self._refresh_image_previews()
 
     def _import_script(self):
         path, _filt = QFileDialog.getOpenFileName(
@@ -1646,6 +1743,75 @@ class AyecamQt(QMainWindow):
             self.state["effect_toggles"][g] = False
         self._log("Released all forced effects.")
 
+    def _make_preview_label(self):
+        """Fixed-size black preview box for imported images/backgrounds.
+
+        The box never changes size when an image is picked, so picking a
+        picture cannot widen the panel or make the effects tab scroll
+        sideways. The pixmap is scaled down to fit inside this fixed box.
+        """
+        label = QLabel()
+        label.setFixedSize(280, 220)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setStyleSheet(
+            "background-color: #000; color: #aaa; border: 1px solid #444;")
+        return label
+
+    @staticmethod
+    def _scaled_pixmap(img: np.ndarray, max_w: int = 276, max_h: int = 216) -> QPixmap:
+        """BGR/uint8 numpy image -> QPixmap fitted inside the given box."""
+        if img is None:
+            return QPixmap()
+        if img.ndim == 2:
+            rgb = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+        elif img.shape[2] == 4:
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGRA2RGB)
+        else:
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        h, w = rgb.shape[:2]
+        if h <= 0 or w <= 0:
+            return QPixmap()
+        scale = min(max_w / w, max_h / h, 1.0)
+        if scale < 1.0:
+            rgb = cv2.resize(rgb, (max(1, int(w * scale)), max(1, int(h * scale))),
+                             interpolation=cv2.INTER_AREA)
+        qimg = QImage(rgb.data, rgb.shape[1], rgb.shape[0],
+                      rgb.shape[1] * 3, QImage.Format.Format_RGB888).copy()
+        return QPixmap.fromImage(qimg)
+
+    @staticmethod
+    def _short_display_name(path, limit: int = 32) -> str:
+        """Bounded filename for captions so a long name cannot widen the panel."""
+        name = os.path.basename(path) if path else "selected image"
+        if len(name) <= limit:
+            return name
+        return name[:limit - 3] + "..."
+
+    def _refresh_image_previews(self):
+        """Repaint the overlay, transform PNG and background previews."""
+        def _show(label, caption, img, path, empty_text):
+            if img is None:
+                label.clear()
+                caption.setText(empty_text)
+                return
+            label.setPixmap(self._scaled_pixmap(img))
+            size = f"{img.shape[1]}x{img.shape[0]}"
+            caption.setText(f"{self._short_display_name(path)} ({size})")
+
+        _show(self.overlay_preview_label, self.overlay_caption,
+              self._load_image_slot("face_overlay", "overlay_img"),
+              self.overlay_path, "No overlay image selected")
+        _show(self.transform_preview_label, self.transform_caption,
+              self._load_image_slot("transform_png", "transform_img"),
+              self.transform_path, "No transform image selected")
+
+    def _load_image_slot(self, effect_name: str, attr: str):
+        """Return the effect's current image slot, or None."""
+        eff = self.loader.instances.get(effect_name)
+        if eff is None:
+            return None
+        return getattr(eff, attr, None)
+
     def _set_overlay_image(self, path: str, source: str = ""):
         try:
             img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
@@ -1656,6 +1822,8 @@ class AyecamQt(QMainWindow):
                 eff = self.loader.instances.get(eff_name)
                 if eff is not None:
                     eff.overlay_img = img
+            self.overlay_path = path
+            self._refresh_image_previews()
             self._log(f"Overlay image set{source}: {os.path.basename(path)}")
         except Exception as exc:
             self._log(f"Error loading image: {exc}")
@@ -1686,6 +1854,8 @@ class AyecamQt(QMainWindow):
                 # force a fresh silhouette placement on the next activation
                 if hasattr(eff, "_placement"):
                     eff._placement = None
+            self.transform_path = path
+            self._refresh_image_previews()
             self._log(f"Transform image set{source}: {os.path.basename(path)}")
         except Exception as exc:
             self._log(f"Error loading transform image: {exc}")
@@ -1744,6 +1914,103 @@ class AyecamQt(QMainWindow):
                 self.state["transform_status"] = eff.anchor_status
         self._log(f"Transform PNG anchor set to {mode}")
 
+    def _on_transform_offset_changed(self, value):
+        """Apply a manual X/Y offset to the Transform PNG placement (live + saved)."""
+        eff = self.loader.instances.get("transform_png")
+        if eff is None or not hasattr(eff, "set_manual_offset"):
+            return
+        x = int(self.transform_offset_x_spin.value())
+        y = int(self.transform_offset_y_spin.value())
+        eff.set_manual_offset(x, y)
+        self.settings["transform_offset_x"] = x
+        self.settings["transform_offset_y"] = y
+        self._save_settings()
+        # Recompute placement next frame so dragging shows immediately.
+        if hasattr(eff, "_placement"):
+            eff._placement = None
+
+    def _on_transform_offset_reset(self):
+        """Reset the manual Transform PNG offset to (0, 0)."""
+        self.transform_offset_x_spin.blockSignals(True)
+        self.transform_offset_y_spin.blockSignals(True)
+        self.transform_offset_x_spin.setValue(0)
+        self.transform_offset_y_spin.setValue(0)
+        self.transform_offset_x_spin.blockSignals(False)
+        self.transform_offset_y_spin.blockSignals(False)
+        eff = self.loader.instances.get("transform_png")
+        if eff is not None and hasattr(eff, "set_manual_offset"):
+            eff.set_manual_offset(0.0, 0.0)
+            self.settings["transform_offset_x"] = 0
+            self.settings["transform_offset_y"] = 0
+            self._save_settings()
+            if hasattr(eff, "_placement"):
+                eff._placement = None
+        self._log("Transform PNG position reset to (0, 0)")
+
+    # ------------------------------------------------------------------ drag to reposition Transform PNG on the live preview
+    def eventFilter(self, obj, event):
+        """Lets you drag the Transform PNG on the camera preview to place it
+        wherever you want. The drag delta is mapped from scaled preview
+        pixels back to original frame pixels and stored as the manual
+        offset, so it applies to both the preview and the camera output.
+        """
+        if obj is self.preview_label:
+            et = event.type()
+            if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                eff = self.loader.instances.get("transform_png")
+                if eff is None:
+                    return super().eventFilter(obj, event)
+                self._dragging_tx = True
+                self._drag_start_label_pos = event.position()
+                self._drag_offset_start = eff.manual_offset
+                self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
+                event.accept()
+                return True
+            elif et == QEvent.Type.MouseMove and self._dragging_tx:
+                eff = self.loader.instances.get("transform_png")
+                if eff is None:
+                    self._dragging_tx = False
+                    self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
+                    return super().eventFilter(obj, event)
+                cur = event.position()
+                start = self._drag_start_label_pos
+                dx_label = cur.x() - start.x()
+                dy_label = cur.y() - start.y()
+                # Map label-px delta back to original-frame px.
+                label_size = self.preview_label.size()
+                fw, fh = self._last_frame_size
+                if fw > 0 and fh > 0 and label_size.width() > 0 and label_size.height() > 0:
+                    scale = min(label_size.width() / fw, label_size.height() / fh)
+                    dx_frame = dx_label / scale if scale > 0 else 0.0
+                    dy_frame = dy_label / scale if scale > 0 else 0.0
+                else:
+                    dx_frame = dy_frame = 0.0
+                new_x = self._drag_offset_start[0] + dx_frame
+                new_y = self._drag_offset_start[1] + dy_frame
+                eff.set_manual_offset(new_x, new_y)
+                # Keep the X/Y spin boxes in sync (signals blocked so we don't recurse).
+                self.transform_offset_x_spin.blockSignals(True)
+                self.transform_offset_y_spin.blockSignals(True)
+                self.transform_offset_x_spin.setValue(int(new_x))
+                self.transform_offset_y_spin.setValue(int(new_y))
+                self.transform_offset_x_spin.blockSignals(False)
+                self.transform_offset_y_spin.blockSignals(False)
+                self.settings["transform_offset_x"] = int(new_x)
+                self.settings["transform_offset_y"] = int(new_y)
+                self._save_settings()
+                # Force re-capture on the next active frame so the new offset shows.
+                if hasattr(eff, "_placement"):
+                    eff._placement = None
+                event.accept()
+                return True
+            elif et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                if self._dragging_tx:
+                    self._dragging_tx = False
+                    self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
+                    event.accept()
+                    return True
+        return super().eventFilter(obj, event)
+
     def _on_fade_changed(self, value):
         self._set_fade(float(value), source="studio")
 
@@ -1784,6 +2051,22 @@ class AyecamQt(QMainWindow):
             other.setValue(val)
             other.blockSignals(False)
         self._log(f"Fade seconds set to {val}")
+
+    def _refresh_background_preview(self, img):
+        """Repaint the captured-background preview box."""
+        label = getattr(self, "background_preview_label", None)
+        caption = getattr(self, "background_caption", None)
+        if label is None:
+            return
+        if img is None:
+            label.clear()
+            if caption is not None:
+                caption.setText("Background: not captured")
+            return
+        label.setPixmap(self._scaled_pixmap(img))
+        if caption is not None:
+            caption.setText(
+                f"Captured background ({img.shape[1]}x{img.shape[0]})")
 
     def _request_bg_capture(self):
         if self.state["background"] is not None:
@@ -1875,6 +2158,7 @@ class AyecamQt(QMainWindow):
             self._last_shown_counter = counter
             rgb = cv2.cvtColor(frame_copy, cv2.COLOR_BGR2RGB)
             h, w = rgb.shape[:2]
+            self._last_frame_size = (w, h)
             img = QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
             pix = QPixmap.fromImage(img)
             label_size = self.preview_label.size()
@@ -1887,6 +2171,14 @@ class AyecamQt(QMainWindow):
             text = st.get("bg_status", "Background: not captured")
             if self.bg_status_label.text() != text:
                 self.bg_status_label.setText(text)
+
+        # Background preview: repaint only when the captured snapshot changes.
+        if hasattr(self, "background_preview_label"):
+            bg_img = st.get("background")
+            bg_id = id(bg_img) if bg_img is not None else None
+            if bg_id != getattr(self, "_bg_preview_id", None):
+                self._bg_preview_id = bg_id
+                self._refresh_background_preview(bg_img)
 
         # Transform PNG anchor indicator. Auto: no frame-edge contact =
         # standing -> bottom; any contact = sitting -> middle. Manual
