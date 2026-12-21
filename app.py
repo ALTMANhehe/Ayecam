@@ -32,11 +32,19 @@ from mediapipe.tasks.python.vision import (
 )
 from mediapipe.tasks.python.core.base_options import BaseOptions
 import pyvirtualcam
-from PIL import Image, ImageTk
-import tkinter as tk
-from tkinterdnd2 import DND_FILES, TkinterDnD
-from tkinter import ttk, filedialog, messagebox
 from typing import Callable, Dict, List, Optional, Tuple
+
+# Optional GUI deps (only needed for the legacy Tkinter app; app_qt.py imports
+# constants/helpers from this module).
+try:
+    from PIL import Image, ImageTk
+    import tkinter as tk
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    from tkinter import ttk, filedialog, messagebox
+    _TK_AVAILABLE = True
+except Exception:
+    Image = ImageTk = tk = DND_FILES = TkinterDnD = ttk = filedialog = messagebox = None
+    _TK_AVAILABLE = False
 
 # --------------------------------------------------------------------------- constants / paths
 
@@ -1265,6 +1273,8 @@ class _Gate:
 # --------------------------------------------------------------------------- entry point
 
 def main():
+    if not _TK_AVAILABLE:
+        raise SystemExit("Tkinter GUI dependencies are not installed. Use app_qt.py (Qt version) instead.")
     root = TkinterDnD.Tk()
     app = AyecamApp(root)
     root.mainloop()

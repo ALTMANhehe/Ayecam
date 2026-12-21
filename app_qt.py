@@ -18,10 +18,20 @@ import os
 # (we also never blindly open non-capture devices, see ``platform_layer``).
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
+# Some desktops set QT_STYLE_OVERRIDE to a style this app doesn't ship.
+# We apply our own QSS anyway, so ignore the broken override quietly.
+os.environ.pop("QT_STYLE_OVERRIDE", None)
+
+# MediaPipe 1.x can SIGKILL itself when desktop startup gives the process
+# RLIMIT_RTTIME=0 (common with pipewire/portal on this machine). Its internal
+# profiler has an off switch; use it before mediapipe is imported.
+os.environ["CPUPROFILE_FREQUENCY"] = "0"
+
 import sys
 import time
 import threading
 import json
+import copy
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import urllib.parse
@@ -53,12 +63,15 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QLineEdit, QTextEdit, QTabWidget,
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
-    QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
+    QListWidget, QListWidgetItem, QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
     QHeaderView, QSizePolicy,
 )
-from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect
+from PyQt6.QtGui import (
+    QIcon, QImage, QPixmap, QPainter, QColor, QPalette,
+    QDesktopServices, QShortcut, QKeySequence,
+)
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect, QByteArray, QUrl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app as backend
@@ -73,6 +86,7 @@ from app import (
 
 SOUNDS_FILE = os.path.join(HERE, "sounds.json")
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
+PRESETS_FILE = os.path.join(HERE, "presets.json")
 API_PORT = 8765
 
 NOCTALIA_QSS = """
@@ -224,6 +238,7 @@ def _load_settings() -> dict:
         "width": 640,
         "height": 480,
         "fps": 30,
+        "camera_index": 0,
         "vcam_device": _find_vcam_device(),
         "selector_mode": "preview",          # "preview" | "greenscreen"
         "chroma_similarity": 0.35,           # 0..1
@@ -232,6 +247,8 @@ def _load_settings() -> dict:
         "transform_fade_seconds": 0.45,      # Transform PNG's own fade (s)
         "transform_size_percent": 100,       # Transform PNG size multiplier %
         "transform_anchor_mode": "auto",     # "auto" | "bottom" | "middle"
+        "window_geometry": None,             # saved main-window size/position
+        "preview_mirrored": False,           # preview-only mirror toggle
     }
     try:
         if os.path.exists(SETTINGS_FILE):
@@ -383,6 +400,15 @@ class AyecamWorker(QObject):
             def make_base_options(model):
                 return BaseOptions(model_asset_path=os.path.join(HERE, model))
 
+            missing = []
+            for model_name in (MODEL_HAND, MODEL_SEG, MODEL_FACE):
+                model_path = os.path.join(HERE, model_name)
+                if not os.path.exists(model_path):
+                    missing.append(model_name)
+            if missing:
+                self._log("WARNING: missing model file(s): " + ", ".join(missing))
+                self._log("Put the missing model files in the project folder, then restart.")
+
             try:
                 hand_opts = HandLandmarkerOptions(
                     base_options=make_base_options(MODEL_HAND),
@@ -405,10 +431,11 @@ class AyecamWorker(QObject):
                 )
                 self.face_detector = FaceDetector.create_from_options(face_opts)
                 st["models_ready"] = True
-                self._log("MediaPipe models loaded (VIDEO mode).")
+                self._log("MediaPipe models loaded (VIDEO mode). Hand + segmentation + face ready.")
             except Exception as exc:
                 self._log(f"ERROR initializing MediaPipe: {exc}")
                 st["models_ready"] = False
+                self._log("Tip: check that the .task/.tflite model files exist and are not corrupted.")
 
             # Try to open the virtual camera at the configured resolution.
             # If that fails (e.g., the physical camera provides a different size),
@@ -913,6 +940,8 @@ class AyecamQt(QMainWindow):
         self._sound_procs = []
         self.overlay_path = None
         self.transform_path = None
+        self._preview_mirrored = bool(self.settings.get("preview_mirrored", False))
+        self._last_status_msg = None
         # Drag-to-reposition state for the Transform PNG on the live preview.
         self._dragging_tx = False
         self._drag_start_label_pos = None  # QPoint, where drag started (label coords)
@@ -920,6 +949,8 @@ class AyecamQt(QMainWindow):
         self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
 
         self._build_ui()
+        self._restore_window_geometry()
+        self._setup_shortcuts()
         self.log_signal.connect(self._append_log_ui)
         self.api_signal.connect(self._append_api_ui)
 
@@ -930,13 +961,32 @@ class AyecamQt(QMainWindow):
         self._apply_theme(str(self.settings.get("theme", "Monochrome")))
         self._refresh_image_previews()
         self._log("Ready. Pick a camera and press Start.")
+        self._log("Shortcuts: Ctrl+S screenshot, Ctrl+F flip preview, Ctrl+R refresh cameras, Esc stop.")
         self._log("Effects loaded: " + (", ".join(self.effect_names) if self.effect_names else "(none)"))
+        # quick startup checks (simple stuff so it's easier to debug)
+        missing_models = [m for m in (MODEL_HAND, MODEL_SEG, MODEL_FACE) if not os.path.exists(os.path.join(HERE, m))]
+        if missing_models:
+            self._log("Missing model files: " + ", ".join(missing_models))
+        else:
+            self._log("Model files found (hand/segment/face).")
+        if self.available_cameras:
+            self._log("Cameras found: " + ", ".join(platform_layer.camera_label(c) for c in self.available_cameras))
+        else:
+            self._log("No camera found right now. You can still open the app and press Refresh later.")
         self.start_http_api()
 
     # ------------------------------------------------------------------ utils
 
     def _find_cameras(self):
-        return platform_layer.find_cameras()
+        cams = platform_layer.find_cameras()
+        saved = self.settings.get("camera_index")
+        try:
+            saved = int(saved) if saved is not None else None
+        except Exception:
+            saved = None
+        if saved is not None and saved in cams:
+            cams = [saved] + [c for c in cams if c != saved]
+        return cams
 
     def _log(self, message: str):
         print(message, flush=True)
@@ -950,12 +1000,62 @@ class AyecamQt(QMainWindow):
         if hasattr(self, "api_log"):
             self.api_log.append(message)
 
+    def _update_status_bar(self):
+        cam_text = self.cam_combo.currentText() if hasattr(self, "cam_combo") else "(no camera)"
+        if self._running:
+            w, h = self._last_frame_size
+            if w <= 0 or h <= 0:
+                w = int(self.settings.get("width", 640))
+                h = int(self.settings.get("height", 480))
+        else:
+            w = int(self.settings.get("width", 640))
+            h = int(self.settings.get("height", 480))
+        fps = self.settings.get("fps", 30)
+        mirror = " | mirrored" if self._preview_mirrored else ""
+        msg = (f"{'LIVE' if self._running else 'IDLE'} | {cam_text} | "
+               f"{w}x{h} @ {fps} fps{mirror} | "
+               "Ctrl+S shot · Ctrl+F flip · Esc stop")
+        if msg != self._last_status_msg:
+            self.statusBar().showMessage(msg)
+            self._last_status_msg = msg
+
     def _save_settings(self):
         try:
             with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.settings, f, indent=2)
         except Exception:
             pass
+
+    def _restore_window_geometry(self):
+        raw = self.settings.get("window_geometry")
+        if not raw:
+            return
+        try:
+            data = (QByteArray.fromHex(raw.encode("ascii"))
+                    if isinstance(raw, str) else QByteArray(bytes(raw)))
+            if not data.isEmpty() and self.restoreGeometry(data):
+                return
+        except Exception:
+            pass
+        self.resize(1280, 800)
+
+    def _save_window_geometry(self):
+        try:
+            self.settings["window_geometry"] = bytes(self.saveGeometry()).hex()
+        except Exception:
+            self.settings["window_geometry"] = None
+        self._save_settings()
+
+    def _setup_shortcuts(self):
+        shortcuts = (
+            ("Ctrl+S", self._save_screenshot),
+            ("Ctrl+F", self._toggle_preview_flip_shortcut),
+            ("Ctrl+R", self._refresh_cameras),
+            ("Esc", self._panic_stop),
+        )
+        for key, slot in shortcuts:
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(slot)
 
     def _apply_theme(self, name: str):
         qss = THEMES.get(name, MONOCHROME_QSS)
@@ -977,6 +1077,11 @@ class AyecamQt(QMainWindow):
                 if isinstance(mapping, dict):
                     self.sounds = {str(k): str(v) for k, v in mapping.items()
                                    if isinstance(v, str)}
+                saved_assignments = raw.get("effect_sounds", {}) if isinstance(raw, dict) else {}
+                if isinstance(saved_assignments, dict):
+                    for name, sound_name in saved_assignments.items():
+                        self.effect_sounds[str(name)] = (
+                            str(sound_name) if sound_name in self.sounds else None)
         except Exception:
             self.sounds = {}
         for b in self.bindings.values():
@@ -991,8 +1096,13 @@ class AyecamQt(QMainWindow):
 
     def _save_sounds(self):
         try:
+            payload = {
+                "version": 1,
+                "sounds": self.sounds,
+                "effect_sounds": self.effect_sounds,
+            }
             with open(SOUNDS_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.sounds, f, indent=2)
+                json.dump(payload, f, indent=2)
         except Exception as exc:
             self._log(f"Failed to save sounds.json: {exc}")
 
@@ -1078,6 +1188,7 @@ class AyecamQt(QMainWindow):
         self._add_tab(self._build_soundboard_tab(), "library_music", "Soundboard")
         self._add_tab(self._build_sound_assign_tab(), "tune", "Sound Assign")
         self._add_tab(self._build_settings_tab(), "settings", "Settings")
+        self._add_tab(self._build_presets_tab(), "settings", "Presets")
         self._add_tab(self._build_api_tab(), "api", "HTTP API")
 
     # ---- tab 0: Effects / Studio ----
@@ -1097,7 +1208,21 @@ class AyecamQt(QMainWindow):
             self.cam_combo.addItem(platform_layer.camera_label(c), c)
         if not self.available_cameras:
             self.cam_combo.addItem("(no cameras found)", -1)
+        # pick saved camera if possible
+        saved_cam = self.settings.get("camera_index")
+        try:
+            saved_cam = int(saved_cam) if saved_cam is not None else None
+        except Exception:
+            saved_cam = None
+        if saved_cam is not None:
+            idx = self.cam_combo.findData(saved_cam)
+            if idx >= 0:
+                self.cam_combo.setCurrentIndex(idx)
         cam_row.addWidget(self.cam_combo, 1)
+        self.cam_combo.currentIndexChanged.connect(self._on_camera_changed)
+        self.refresh_cam_btn = QPushButton("Refresh")
+        self.refresh_cam_btn.clicked.connect(self._refresh_cameras)
+        cam_row.addWidget(self.refresh_cam_btn)
         cam_lay.addLayout(cam_row)
         row2 = QHBoxLayout()
         self.start_btn = QPushButton("Start")
@@ -1105,8 +1230,23 @@ class AyecamQt(QMainWindow):
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop)
+        self.shot_btn = QPushButton("Save Screenshot")
+        self.shot_btn.clicked.connect(self._save_screenshot)
+        self.open_shots_btn = QPushButton("Open Shots")
+        self.open_shots_btn.clicked.connect(self._open_screenshots_folder)
+        self.flip_preview_btn = QPushButton("Flip Preview: OFF")
+        self.flip_preview_btn.setCheckable(True)
+        self.flip_preview_btn.blockSignals(True)
+        self.flip_preview_btn.setChecked(self._preview_mirrored)
+        self.flip_preview_btn.setText(
+            "Flip Preview: " + ("ON" if self._preview_mirrored else "OFF"))
+        self.flip_preview_btn.blockSignals(False)
+        self.flip_preview_btn.toggled.connect(self._toggle_preview_flip)
         row2.addWidget(self.start_btn)
         row2.addWidget(self.stop_btn)
+        row2.addWidget(self.shot_btn)
+        row2.addWidget(self.open_shots_btn)
+        row2.addWidget(self.flip_preview_btn)
         cam_lay.addLayout(row2)
         t.addWidget(cam_box)
 
@@ -1358,7 +1498,7 @@ class AyecamQt(QMainWindow):
 
             effect_cb = QComboBox()
             effect_cb.addItems(effect_values)
-            effect_cb.setCurrentText(binding.get("effect", "(None)"))
+            effect_cb.setCurrentText(binding.get("efffect", "(None)"))
             effect_cb.currentTextChanged.connect(
                 lambda txt, gg=g: self._set_binding(gg, effect=txt))
             table.setCellWidget(row, 2, effect_cb)
@@ -1671,7 +1811,361 @@ class AyecamQt(QMainWindow):
             self._update_chroma_color_btn()
             self._log(f"Chroma key color set to #{color.name()[1:]}")
 
-    # ---- tab 5: HTTP API ----
+    # ---- tab 5: Scene Presets ----
+    def _build_presets_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        t.setSpacing(6)
+
+        intro = QLabel(
+            "Save a whole scene setup (settings, gesture bindings, sounds, "
+            "effect sounds, and image paths) and load it later with one click.")
+        intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t.addWidget(intro)
+
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("Preset name:"))
+        self.preset_name_edit = QLineEdit()
+        self.preset_name_edit.setPlaceholderText("e.g. Stream Setup")
+        name_row.addWidget(self.preset_name_edit, 1)
+        t.addLayout(name_row)
+
+        btn_row = QHBoxLayout()
+        save_btn = QPushButton("Save Preset")
+        save_btn.clicked.connect(self._save_preset)
+        load_btn = QPushButton("Load")
+        load_btn.clicked.connect(self._load_preset)
+        delete_btn = QPushButton("Delete")
+        delete_btn.clicked.connect(self._delete_preset)
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.clicked.connect(self._refresh_preset_list)
+        for btn in (save_btn, load_btn, delete_btn, refresh_btn):
+            btn_row.addWidget(btn)
+        t.addLayout(btn_row)
+
+        t.addWidget(QLabel("Saved presets:"))
+        self.preset_list = QListWidget()
+        self.preset_list.itemDoubleClicked.connect(lambda *_: self._load_preset())
+        t.addWidget(self.preset_list, 1)
+        self.preset_info_label = QLabel("")
+        self.preset_info_label.setWordWrap(True)
+        t.addWidget(self.preset_info_label)
+
+        note = QLabel("Presets are stored in presets.json. Loading replaces "
+                      "the current setup, so stop the camera first.")
+        note.setWordWrap(True)
+        t.addWidget(note)
+        self._refresh_preset_list()
+        return tab
+
+    # ---- presets: storage ----
+    def _read_presets(self):
+        try:
+            with open(PRESETS_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            presets = raw.get("presets", raw) if isinstance(raw, dict) else {}
+            return presets if isinstance(presets, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:
+            self._log(f"Could not read presets.json: {exc}")
+            return {}
+
+    def _write_presets(self, presets):
+        tmp = PRESETS_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "presets": presets}, f, indent=2)
+            os.replace(tmp, PRESETS_FILE)
+            return True
+        except Exception as exc:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+            QMessageBox.warning(self, "Preset save failed", str(exc))
+            return False
+
+    def _refresh_preset_list(self, select=None):
+        presets = self._read_presets()
+        current = select
+        if current is None and hasattr(self, "preset_list"):
+            item = self.preset_list.currentItem()
+            current = item.text() if item is not None else None
+        if hasattr(self, "preset_list"):
+            self.preset_list.clear()
+            for name in sorted(presets):
+                item = QListWidgetItem(str(name))
+                item.setData(Qt.ItemDataRole.UserRole, str(name))
+                self.preset_list.addItem(item)
+            if current:
+                found = self.preset_list.findItems(str(current), Qt.MatchFlag.MatchExactly)
+                if found:
+                    self.preset_list.setCurrentItem(found[0])
+        if hasattr(self, "preset_info_label"):
+            self.preset_info_label.setText(f"{len(presets)} preset(s) saved in presets.json")
+
+    def _selected_preset_name(self):
+        item = self.preset_list.currentItem() if hasattr(self, "preset_list") else None
+        if item is not None:
+            name = item.data(Qt.ItemDataRole.UserRole) or item.text()
+            if name:
+                return str(name)
+        edit = getattr(self, "preset_name_edit", None)
+        return edit.text().strip() if edit is not None else None
+
+    def _collect_preset_payload(self):
+        settings = copy.deepcopy(self.settings)
+        settings.pop("window_geometry", None)
+        return {
+            "version": 1,
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "settings": settings,
+            "bindings": copy.deepcopy(self.bindings),
+            "gestures": list(self.gesture_list),
+            "sounds": copy.deepcopy(self.sounds),
+            "effect_sounds": copy.deepcopy(self.effect_sounds),
+            "overlay_path": self.overlay_path,
+            "transform_path": self.transform_path,
+        }
+
+    def _save_preset(self):
+        name = self.preset_name_edit.text().strip()
+        if not name:
+            name = time.strftime("Preset %Y-%m-%d %H-%M-%S")
+        presets = self._read_presets()
+        if name in presets:
+            answer = QMessageBox.question(
+                self, "Overwrite preset?",
+                f"Preset '{name}' already exists. Overwrite it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        presets[name] = self._collect_preset_payload()
+        if self._write_presets(presets):
+            self.preset_name_edit.setText(name)
+            self._refresh_preset_list(select=name)
+            self._log(f"Preset saved: {name}")
+
+    def _delete_preset(self):
+        name = self._selected_preset_name()
+        if not name:
+            QMessageBox.information(self, "No preset selected",
+                                    "Pick a preset from the list first.")
+            return
+        presets = self._read_presets()
+        if name not in presets:
+            QMessageBox.warning(self, "Preset not found", f"No preset named '{name}'.")
+            return
+        answer = QMessageBox.question(
+            self, "Delete preset?", f"Delete preset '{name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        del presets[name]
+        if self._write_presets(presets):
+            self._refresh_preset_list()
+            self._log(f"Preset deleted: {name}")
+
+    def _load_preset(self):
+        if self._running:
+            QMessageBox.information(self, "Stop camera first",
+                                    "Stop the camera before loading a preset.")
+            return
+        name = self._selected_preset_name()
+        if not name:
+            QMessageBox.information(self, "No preset selected",
+                                    "Pick a preset from the list first.")
+            return
+        presets = self._read_presets()
+        payload = presets.get(name)
+        if not isinstance(payload, dict):
+            QMessageBox.warning(self, "Preset not found", f"No preset named '{name}'.")
+            return
+        answer = QMessageBox.question(
+            self, "Load preset?",
+            f"Load '{name}'? This replaces the current settings, bindings and sounds.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._apply_preset_payload(payload)
+        self.preset_name_edit.setText(name)
+        self._log(f"Preset loaded: {name}")
+
+    # ---- presets: apply ----
+    def _apply_preset_payload(self, payload):
+        try:
+            current_geometry = self.settings.get("window_geometry")
+            base = _load_settings()
+            saved_settings = payload.get("settings", {})
+            if isinstance(saved_settings, dict):
+                base.update(copy.deepcopy(saved_settings))
+            base["window_geometry"] = current_geometry
+            self.settings = base
+
+            self.gesture_list = list(payload.get("gestures") or self.gesture_list)
+            self.bindings = copy.deepcopy(payload.get("bindings") or self.bindings)
+            self.sounds = copy.deepcopy(payload.get("sounds") or self.sounds)
+            self.effect_sounds = copy.deepcopy(payload.get("effect_sounds") or self.effect_sounds)
+            self.sounds = {str(k): str(v) for k, v in self.sounds.items()
+                           if isinstance(v, str)}
+
+            for g in self.gesture_list:
+                b = self.bindings.setdefault(g, {})
+                b.setdefault("effect", "(None)")
+                b.setdefault("mode", "hold")
+                b.setdefault("sound", None)
+            for b in self.bindings.values():
+                if b.get("sound") not in self.sounds:
+                    b["sound"] = None
+            for name in self.effect_names:
+                self.effect_sounds.setdefault(name, None)
+            for name in list(self.effect_sounds):
+                if self.effect_sounds[name] not in self.sounds:
+                    self.effect_sounds[name] = None
+
+            self.state["bindings"] = self.bindings
+            self.state["gesture_list"] = self.gesture_list
+            self.state["effect_sounds"] = self.effect_sounds
+            self.state["gesture_state"] = {
+                g: {"pressed": False, "just_pressed": False,
+                    "press_start": None, "release_start": None}
+                for g in self.gesture_list
+            }
+            self.state["effect_toggles"] = {g: False for g in self.gesture_list}
+            self.state["gesture_gates"] = {
+                g: _Gate() for g in ("two_hands_chest", "joined_palms", "fingers_forehead")
+            }
+            self.forced_effects.clear()
+            for key in ("camera_index", "width", "height", "fps", "vcam_device",
+                        "selector_mode", "chroma_similarity", "chroma_key_rgb"):
+                if key in self.settings:
+                    self.state[key] = copy.deepcopy(self.settings[key])
+            self.state["chroma_key_rgb"] = tuple(
+                self.settings.get("chroma_key_rgb", [0, 255, 0]))
+            self._preview_mirrored = bool(self.settings.get("preview_mirrored", False))
+
+            self._apply_theme(str(self.settings.get("theme", "Monochrome")))
+            tx_eff = self.loader.instances.get("transform_png")
+            if tx_eff is not None:
+                if hasattr(tx_eff, "size_scale"):
+                    tx_eff.size_scale = max(50, min(300, int(
+                        self.settings.get("transform_size_percent", 100)))) / 100.0
+                if hasattr(tx_eff, "anchor_mode"):
+                    tx_eff.anchor_mode = str(self.settings.get("transform_anchor_mode", "auto"))
+                if hasattr(tx_eff, "fade_seconds"):
+                    tx_eff.fade_seconds = float(self.settings.get(
+                        "transform_fade_seconds", self.settings.get("fade_seconds", 0.45)))
+                if hasattr(tx_eff, "set_manual_offset"):
+                    tx_eff.set_manual_offset(int(self.settings.get("transform_offset_x", 0)),
+                                             int(self.settings.get("transform_offset_y", 0)))
+                if hasattr(tx_eff, "_placement"):
+                    tx_eff._placement = None
+
+            for attr, setter in (("overlay_path", self._set_overlay_image),
+                                 ("transform_path", self._set_transform_image)):
+                image_path = payload.get(attr)
+                if image_path and os.path.exists(image_path):
+                    setter(image_path, source=" (preset)")
+                else:
+                    setattr(self, attr, None)
+                    if image_path:
+                        self._log(f"Preset image missing: {image_path}")
+            self._refresh_image_previews()
+
+            self._save_settings()
+            bindings_data = {
+                "version": 1,
+                "bindings": self.bindings,
+                "gestures": self.gesture_list,
+                "trigger_modes": list(TRIGGER_MODES),
+            }
+            save_bindings(bindings_data)
+            self.bindings_data = bindings_data
+            self._save_sounds()
+
+            self._rebuild_gesture_rows()
+            self._rebuild_soundboard()
+            self._rebuild_effect_sound_rows()
+            self._sync_controls_from_settings()
+        except Exception as exc:
+            QMessageBox.warning(self, "Preset load failed", str(exc))
+            self._log(f"Preset load failed: {exc}")
+
+    def _sync_controls_from_settings(self):
+        def set_value(widget, value, method="setValue"):
+            if widget is None:
+                return
+            widget.blockSignals(True)
+            try:
+                getattr(widget, method)(value)
+            except Exception:
+                pass
+            widget.blockSignals(False)
+
+        set_value(getattr(self, "theme_combo", None),
+                  str(self.settings.get("theme", "Monochrome")), "setCurrentText")
+        wh = (int(self.settings.get("width", 640)),
+              int(self.settings.get("height", 480)))
+        res_combo = getattr(self, "res_combo", None)
+        if res_combo is not None:
+            idx = res_combo.findData(wh)
+            if idx >= 0:
+                set_value(res_combo, idx, "setCurrentIndex")
+        set_value(getattr(self, "fps_spin", None), int(self.settings.get("fps", 30)))
+        set_value(getattr(self, "vcam_edit", None),
+                  str(self.settings.get("vcam_device", "")), "setText")
+        selector_combo = getattr(self, "selector_combo", None)
+        if selector_combo is not None:
+            idx = selector_combo.findData(str(self.settings.get("selector_mode", "preview")))
+            if idx >= 0:
+                set_value(selector_combo, idx, "setCurrentIndex")
+        chroma_pct = int(round(float(self.settings.get("chroma_similarity", 0.35)) * 100))
+        set_value(getattr(self, "chroma_slider", None), chroma_pct)
+        if hasattr(self, "chroma_value_label"):
+            self.chroma_value_label.setText(f"{chroma_pct}%")
+        set_value(getattr(self, "fade_spin_settings", None),
+                  float(self.settings.get("fade_seconds", 1.0)))
+        set_value(getattr(self, "transform_size_slider", None),
+                  max(50, min(300, int(self.settings.get("transform_size_percent", 100)))))
+        set_value(getattr(self, "transform_size_spin", None),
+                  max(50, min(300, int(self.settings.get("transform_size_percent", 100)))))
+        anchor_combo = getattr(self, "transform_anchor_combo", None)
+        if anchor_combo is not None:
+            idx = anchor_combo.findData(str(self.settings.get("transform_anchor_mode", "auto")))
+            if idx >= 0:
+                set_value(anchor_combo, idx, "setCurrentIndex")
+        set_value(getattr(self, "transform_offset_x_spin", None),
+                  int(self.settings.get("transform_offset_x", 0)))
+        set_value(getattr(self, "transform_offset_y_spin", None),
+                  int(self.settings.get("transform_offset_y", 0)))
+        set_value(getattr(self, "transform_fade_spin", None),
+                  float(self.settings.get(
+                      "transform_fade_seconds", self.settings.get("fade_seconds", 0.45))))
+        cam_combo = getattr(self, "cam_combo", None)
+        if cam_combo is not None:
+            try:
+                cam_idx = int(self.settings.get("camera_index", -1))
+            except (TypeError, ValueError):
+                cam_idx = -1
+            idx = cam_combo.findData(cam_idx)
+            if idx >= 0:
+                set_value(cam_combo, idx, "setCurrentIndex")
+        flip_btn = getattr(self, "flip_preview_btn", None)
+        if flip_btn is not None:
+            flip_btn.blockSignals(True)
+            flip_btn.setChecked(self._preview_mirrored)
+            flip_btn.setText("Flip Preview: " + ("ON" if self._preview_mirrored else "OFF"))
+            flip_btn.blockSignals(False)
+        self._update_chroma_color_btn()
+
+    # ---- tab 6: HTTP API ----
     def _build_api_tab(self):
         tab = QWidget()
         t = QVBoxLayout(tab)
@@ -1693,6 +2187,9 @@ class AyecamQt(QMainWindow):
         self.api_log = QTextEdit()
         self.api_log.setReadOnly(True)
         t.addWidget(self.api_log, 1)
+        clear_btn = QPushButton("Clear Log")
+        clear_btn.clicked.connect(self.api_log.clear)
+        t.addWidget(clear_btn)
         return tab
 
     # ------------------------------------------------------------------ effects control
@@ -2014,6 +2511,18 @@ class AyecamQt(QMainWindow):
     def _on_fade_changed(self, value):
         self._set_fade(float(value), source="studio")
 
+    def _on_camera_changed(self, _index):
+        data = self.cam_combo.currentData()
+        try:
+            cam_idx = int(data)
+        except Exception:
+            return
+        if cam_idx < 0:
+            return
+        self.settings["camera_index"] = cam_idx
+        self.state["camera_index"] = cam_idx
+        self._save_settings()
+
     def _on_pixel_size_changed(self, text):
         """Update face_pixelate block size live (not saved to settings)."""
         try:
@@ -2100,17 +2609,25 @@ class AyecamQt(QMainWindow):
     # ------------------------------------------------------------------ worker control
 
     def _start(self):
+        if self._running:
+            return
+        if not self.available_cameras:
+            self._log("No camera found. Plug in a webcam and press Refresh Cameras.")
+            return
         cam_idx = self.cam_combo.currentData()
         if cam_idx is None or int(cam_idx) < 0:
             self._log("No camera available to start.")
             return
+
         # snapshot settings for this run
+        self.settings["camera_index"] = int(cam_idx)
         self.settings["width"] = int(self.settings["width"])
         self.settings["height"] = int(self.settings["height"])
         self.settings["fps"] = int(self.settings["fps"])
         self.settings["vcam_device"] = self.vcam_edit.text().strip() or platform_layer.default_vcam_device()
+        self._save_settings()
+
         self.state["camera_index"] = int(cam_idx)
-        self.state["width"] = int(self.state.get("width", self.settings["width"]))
         self.state["width"] = int(self.settings["width"])
         self.state["height"] = int(self.settings["height"])
         self.state["fps"] = int(self.settings["fps"])
@@ -2129,10 +2646,94 @@ class AyecamQt(QMainWindow):
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.cam_combo.setEnabled(False)
+        if hasattr(self, 'refresh_cam_btn'):
+            self.refresh_cam_btn.setEnabled(False)
         self._log(f"Started camera {platform_layer.camera_label(int(cam_idx))}.")
+
+    def _toggle_preview_flip(self, checked):
+        self._preview_mirrored = bool(checked)
+        self.settings["preview_mirrored"] = self._preview_mirrored
+        self._save_settings()
+        if hasattr(self, "flip_preview_btn"):
+            self.flip_preview_btn.setText(f"Flip Preview: {'ON' if checked else 'OFF'}")
+        self._log(f"Preview mirror: {'ON' if checked else 'OFF'}")
+
+    def _toggle_preview_flip_shortcut(self):
+        if hasattr(self, "flip_preview_btn"):
+            self.flip_preview_btn.setChecked(not self.flip_preview_btn.isChecked())
+        else:
+            self._toggle_preview_flip(not self._preview_mirrored)
+
+    def _open_screenshots_folder(self):
+        shots_dir = os.path.join(HERE, "screenshots")
+        os.makedirs(shots_dir, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(shots_dir))
+        self._log(f"Opened screenshots folder: {shots_dir}")
+
+    def _panic_stop(self):
+        _stop_all_sounds()
+        if self._running:
+            self._log("Panic stop: stopping camera and sounds.")
+            self._stop()
+        else:
+            self._log("Stopped all sounds.")
+
+    def _save_screenshot(self):
+        st = self.state
+        with st["frame_lock"]:
+            frame = st.get("latest_preview")
+            frame_copy = None if frame is None else frame.copy()
+        if frame_copy is None:
+            self._log("No frame to screenshot yet. Press Start first.")
+            return
+
+        shots_dir = os.path.join(HERE, "screenshots")
+        os.makedirs(shots_dir, exist_ok=True)
+        name = time.strftime("ayecam_%Y-%m-%d_%H-%M-%S.png")
+        out_path = os.path.join(shots_dir, name)
+
+        ok = cv2.imwrite(out_path, frame_copy)
+        if ok:
+            self._log(f"Screenshot saved: {out_path}")
+        else:
+            self._log("Could not save screenshot (idk why).")
 
     def _stop(self):
         self.state["stop_event"].set()
+
+    def _refresh_cameras(self):
+        if self._running:
+            self._log("Stop the camera first, then refresh the camera list.")
+            return
+        current = self.cam_combo.currentData()
+        try:
+            current = int(current) if current is not None else None
+        except Exception:
+            current = None
+
+        self.available_cameras = platform_layer.find_cameras()
+        if current is not None and current in self.available_cameras:
+            self.available_cameras = [current] + [c for c in self.available_cameras if c != current]
+
+        self.cam_combo.blockSignals(True)
+        self.cam_combo.clear()
+        for c in self.available_cameras:
+            self.cam_combo.addItem(platform_layer.camera_label(c), c)
+        if not self.available_cameras:
+            self.cam_combo.addItem("(no cameras found)", -1)
+
+        idx = self.cam_combo.findData(current)
+        if idx >= 0:
+            self.cam_combo.setCurrentIndex(idx)
+        elif self.cam_combo.count() > 0:
+            self.cam_combo.setCurrentIndex(0)
+        self.cam_combo.blockSignals(False)
+
+        if self.available_cameras:
+            names = ", ".join(platform_layer.camera_label(c) for c in self.available_cameras)
+            self._log(f"Cameras found: {names}")
+        else:
+            self._log("No cameras found. Plug one in and try Refresh.")
 
     def _on_worker_finished(self):
         if self.worker_thread is not None:
@@ -2144,6 +2745,8 @@ class AyecamQt(QMainWindow):
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.cam_combo.setEnabled(True)
+        if hasattr(self, 'refresh_cam_btn'):
+            self.refresh_cam_btn.setEnabled(True)
 
     # ------------------------------------------------------------------ UI poll (33 ms)
 
@@ -2156,6 +2759,8 @@ class AyecamQt(QMainWindow):
             frame_copy = None if frame is None else frame.copy()
         if frame_copy is not None and counter != self._last_shown_counter:
             self._last_shown_counter = counter
+            if getattr(self, "_preview_mirrored", False):
+                frame_copy = cv2.flip(frame_copy, 1)
             rgb = cv2.cvtColor(frame_copy, cv2.COLOR_BGR2RGB)
             h, w = rgb.shape[:2]
             self._last_frame_size = (w, h)
@@ -2213,6 +2818,8 @@ class AyecamQt(QMainWindow):
             if item.text() != new_text:
                 item.setText(new_text)
                 item.setForeground(QColor("#2ecc71" if active else "#999999"))
+
+        self._update_status_bar()
 
     # ------------------------------------------------------------------ HTTP API
 
@@ -2325,6 +2932,8 @@ class AyecamQt(QMainWindow):
 
     def closeEvent(self, event):
         self.state["stop_event"].set()
+        _stop_all_sounds()
+        self._save_window_geometry()
         if self.http_server is not None:
             server = self.http_server
             threading.Thread(target=server.shutdown, daemon=True).start()

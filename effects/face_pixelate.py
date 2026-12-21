@@ -65,6 +65,7 @@ class FacePixelateEffect(Effect):
     def __init__(self):
         self.detector = None
         self.cascade = None
+        self._detector_ready = False
         # Sticky face tracking: stored tracks keyed by an id. Each track is
         # {"box": (x, y, w, h), "age": seconds since seen, "hits": consecutive
         # sightings}. Only tracks with hits >= CONFIRM_FRAMES pixelate.
@@ -74,7 +75,16 @@ class FacePixelateEffect(Effect):
         # Pixel block size for mosaic censorship (16/32/64/etc).
         self.cell_size = 32
 
-        # Try initializing MediaPipe FaceDetector in IMAGE mode first
+    def _ensure_detector(self):
+        """Create the detector only when this effect is actually used.
+
+        Building every MediaPipe detector at startup can use enough memory to
+        get the app killed before the camera is started.
+        """
+        if self._detector_ready:
+            return
+        self._detector_ready = True
+
         if os.path.exists(MODEL_FACE_PATH):
             try:
                 opts = FaceDetectorOptions(
@@ -87,7 +97,6 @@ class FacePixelateEffect(Effect):
                 print(f"[face_pixelate] MediaPipe FaceDetector init failed: {err}")
                 self.detector = None
 
-        # Fallback to OpenCV Haar cascade if MediaPipe unavailable
         if self.detector is None:
             cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
             if os.path.exists(cascade_path):
@@ -165,6 +174,8 @@ class FacePixelateEffect(Effect):
             # Forget faces while off so re-enabling starts clean.
             self._tracks.clear()
             return frame
+
+        self._ensure_detector()
 
         out = frame.copy()
         H, W = out.shape[:2]
