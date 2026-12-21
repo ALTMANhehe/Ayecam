@@ -42,6 +42,21 @@ If virtual camera setup is missing, the app can still run in preview mode.
 
 The window size/position is remembered between runs, and screenshots are saved to `screenshots/`.
 
+## Themes and UI modes
+
+Open **Settings** to change:
+
+- **Theme:** Monochrome, Noctalia, Christmas Dark, Blue
+- **UI mode:**
+  - **New:** compact layout with short top tabs that fit without the left/right scroll arrows
+  - **Classic:** the OG roomier layout and pill tabs from the original build
+
+Both choices are saved in `settings.json`.
+
+## Wizard idea (not built yet)
+
+A short first-run wizard could walk through camera choice, Start, Discord/udev setup, and a first preset. It should reuse the current Qt frames/rows/QSS exactly, not introduce a new visual style.
+
 ## Scene Presets
 
 The **Presets** tab saves a whole setup into `presets.json`:
@@ -77,6 +92,42 @@ CPUPROFILE_FREQUENCY=0 .venv/bin/python app_qt.py
 Also try the other camera in the **Input:** dropdown (`/dev/video0` and
 `/dev/video2` are both listed on this machine), then press **Refresh** if a
 webcam was plugged in after the app opened.
+
+## Using it in Discord
+
+First install the small udev rule once. Discord/Electron filters cameras by
+the udev `ID_V4L_CAPABILITIES` tag, and `v4l2loopback` leaves this device
+tagged as output-only, so Discord only shows your real webcam.
+
+From this folder:
+
+```bash
+bash install/install-vcam-rule.sh
+```
+
+It will ask for your sudo password. It installs
+`/etc/udev/rules.d/99-ayecam-vcam.rules`, which makes `/dev/video10` show up as
+**Ayecam Virtual Camera**.
+
+Then:
+
+1. Start Ayecam and press **Start** in the app.
+2. Fully quit Discord and reopen it.
+3. In Discord, go to **User Settings → Voice & Video**.
+4. Under **Camera**, pick **Ayecam Virtual Camera**.
+5. Turn the camera on in the voice channel/video call.
+
+You can confirm frames are flowing with:
+
+```bash
+.venv/bin/python -c "import cv2; c=cv2.VideoCapture('/dev/video10', cv2.CAP_V4L2); print(c.isOpened(), c.read()[0]); c.release()"
+```
+
+Expected output:
+
+```text
+True True
+```
 
 ## Linux virtual camera setup (for Discord etc.)
 

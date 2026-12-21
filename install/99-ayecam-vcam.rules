@@ -1,0 +1,10 @@
+# Ayecam virtual camera for Chromium/Electron apps (Discord, Vesktop, etc.)
+#
+# v4l2loopback with exclusive_caps=1 reports capture capability to V4L2 while
+# a producer is attached, but udev keeps the old "video_output" tag. Apps
+# that filter by ID_V4L_CAPABILITIES then hide the camera. Force the capture
+# tag for the Ayecam loopback device.
+
+SUBSYSTEM=="video4linux", KERNEL=="video10", \
+  ENV{ID_V4L_PRODUCT}="Ayecam Virtual Camera", \
+  ENV{ID_V4L_CAPABILITIES}=":capture:"

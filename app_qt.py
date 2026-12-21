@@ -96,7 +96,7 @@ QLabel { color: #e0e0ff; }
 QPushButton {
     background: #2a2a3e; color: #e0e0ff;
     border: 1px solid #4a4a6a; border-radius: 8px;
-    padding: 8px 16px;
+    padding: 4px 8px;
 }
 QPushButton:hover { background: #3a3a4e; }
 QPushButton:pressed { background: #1a1a2e; }
@@ -108,11 +108,11 @@ QTabBar { background: transparent; border: none; }
 QTabBar::tab {
     background: #2a2a3e; color: #e0e0ff;
     min-width: 54px;
-    min-height: 30px;
-    padding: 4px 14px;
-    margin-right: 6px;
+    min-height: 24px;
+    padding: 3px 10px;
+    margin-right: 4px;
     border: none;
-    border-radius: 15px;
+    border-radius: 12px;
 }
 QTabBar::tab:hover { background: #3a3a4e; }
 QTabBar::tab:selected { background: #e0e0ff; color: #111114; }
@@ -150,7 +150,7 @@ QLabel { color: #e0e0e0; }
 QPushButton {
     background: #1a1a1a; color: #e0e0e0;
     border: 1px solid #333333; border-radius: 8px;
-    padding: 8px 16px;
+    padding: 4px 8px;
 }
 QPushButton:hover { background: #2a2a2a; }
 QPushButton:pressed { background: #000000; }
@@ -162,11 +162,11 @@ QTabBar { background: transparent; border: none; }
 QTabBar::tab {
     background: #1a1a1a; color: #e0e0e0;
     min-width: 54px;
-    min-height: 30px;
-    padding: 4px 14px;
-    margin-right: 6px;
+    min-height: 24px;
+    padding: 3px 10px;
+    margin-right: 4px;
     border: none;
-    border-radius: 15px;
+    border-radius: 12px;
 }
 QTabBar::tab:hover { background: #2a2a2a; }
 QTabBar::tab:selected { background: #ffffff; color: #111114; }
@@ -197,9 +197,119 @@ QScrollBar::handle:vertical { background: #333333; border-radius: 5px; min-heigh
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
 
+CHRISTMAS_DARK_QSS = """
+QMainWindow { background: #120d0d; color: #f2e9e4; }
+QWidget { background: #120d0d; color: #f2e9e4; }
+QLabel { color: #f2e9e4; }
+QPushButton {
+    background: #2a1717; color: #f2e9e4;
+    border: 1px solid #6b3a3a; border-radius: 8px;
+    padding: 4px 8px;
+}
+QPushButton:hover { background: #3a1f1f; }
+QPushButton:pressed { background: #120d0d; }
+QPushButton:disabled { background: #120d0d; color: #6a5a5a; }
+QPushButton:checked { background: #2f7d4a; color: #f7fff9; border: 1px solid #7fd09a; }
+QTabWidget { border: none; }
+QTabWidget::pane { border: none; top: 0px; }
+QTabBar { background: transparent; border: none; }
+QTabBar::tab {
+    background: #2a1717; color: #f2e9e4;
+    min-width: 54px;
+    min-height: 24px;
+    padding: 3px 10px;
+    margin-right: 4px;
+    border: none;
+    border-radius: 12px;
+}
+QTabBar::tab:hover { background: #3a1f1f; }
+QTabBar::tab:selected { background: #b33a3a; color: #fff7f7; }
+QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {
+    background: #221313; color: #f2e9e4;
+    border: 1px solid #6b3a3a; border-radius: 6px; padding: 4px;
+}
+QComboBox::drop-down { border: none; }
+QHeaderView::section {
+    background: #2a1717; color: #f2e9e4;
+    padding: 4px; border: 1px solid #6b3a3a;
+}
+QTableWidget::item:selected { background: #3a1f1f; }
+QFrame { background: #1d1212; border: 1px solid #5a3333; border-radius: 8px; }
+QScrollArea { background: #120d0d; border: none; }
+QCheckBox { spacing: 6px; }
+QCheckBox::indicator {
+    background: #221313; border: 1px solid #6b3a3a; border-radius: 3px;
+    width: 14px; height: 14px;
+}
+QCheckBox::indicator:checked { background: #2f7d4a; }
+QSlider::groove:horizontal { height: 4px; background: #5a3333; border-radius: 2px; }
+QSlider::handle:horizontal {
+    background: #d9b26a; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
+}
+QScrollBar:vertical { background: #120d0d; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #6b3a3a; border-radius: 5px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
+
+BLUE_QSS = """
+QMainWindow { background: #0f1724; color: #e6f0ff; }
+QWidget { background: #0f1724; color: #e6f0ff; }
+QLabel { color: #e6f0ff; }
+QPushButton {
+    background: #18263a; color: #e6f0ff;
+    border: 1px solid #3a5f8f; border-radius: 8px;
+    padding: 4px 8px;
+}
+QPushButton:hover { background: #223754; }
+QPushButton:pressed { background: #0f1724; }
+QPushButton:disabled { background: #0f1724; color: #667a96; }
+QPushButton:checked { background: #4da3ff; color: #07111f; border: 1px solid #7ec0ff; }
+QTabWidget { border: none; }
+QTabWidget::pane { border: none; top: 0px; }
+QTabBar { background: transparent; border: none; }
+QTabBar::tab {
+    background: #18263a; color: #e6f0ff;
+    min-width: 54px;
+    min-height: 24px;
+    padding: 3px 10px;
+    margin-right: 4px;
+    border: none;
+    border-radius: 12px;
+}
+QTabBar::tab:hover { background: #223754; }
+QTabBar::tab:selected { background: #4da3ff; color: #07111f; }
+QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {
+    background: #162235; color: #e6f0ff;
+    border: 1px solid #3a5f8f; border-radius: 6px; padding: 4px;
+}
+QComboBox::drop-down { border: none; }
+QHeaderView::section {
+    background: #18263a; color: #e6f0ff;
+    padding: 4px; border: 1px solid #3a5f8f;
+}
+QTableWidget::item:selected { background: #223754; }
+QFrame { background: #162235; border: 1px solid #34547f; border-radius: 8px; }
+QScrollArea { background: #0f1724; border: none; }
+QCheckBox { spacing: 6px; }
+QCheckBox::indicator {
+    background: #162235; border: 1px solid #3a5f8f; border-radius: 3px;
+    width: 14px; height: 14px;
+}
+QCheckBox::indicator:checked { background: #4da3ff; }
+QSlider::groove:horizontal { height: 4px; background: #34547f; border-radius: 2px; }
+QSlider::handle:horizontal {
+    background: #8fd0ff; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
+}
+QScrollBar:vertical { background: #0f1724; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #3a5f8f; border-radius: 5px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
+
 THEMES = {
     "Monochrome": MONOCHROME_QSS,
     "Noctalia": NOCTALIA_QSS,
+    "Christmas Dark": CHRISTMAS_DARK_QSS,
+    "Blue": BLUE_QSS,
 }
 
 # ---------------------------------------------------------------------------
@@ -235,6 +345,7 @@ def _find_vcam_device() -> str:
 def _load_settings() -> dict:
     defaults = {
         "theme": "Monochrome",
+        "ui_mode": "New",                    # "New" | "Classic"
         "width": 640,
         "height": 480,
         "fps": 30,
@@ -974,6 +1085,7 @@ class AyecamQt(QMainWindow):
         else:
             self._log("No camera found right now. You can still open the app and press Refresh later.")
         self.start_http_api()
+        self._apply_ui_mode()
 
     # ------------------------------------------------------------------ utils
 
@@ -1064,6 +1176,7 @@ class AyecamQt(QMainWindow):
             app.setStyleSheet(qss)
         if hasattr(self, "tabs"):
             self.tabs.tabBar().update()
+        self._apply_ui_mode()
 
     # ------------------------------------------------------------------ sounds
 
@@ -1133,16 +1246,7 @@ class AyecamQt(QMainWindow):
         self.tabs.tabBar().update()
 
     def _add_tab(self, widget, icon_name, label):
-        # Wrap each tab in a scroll area so its contents keep their natural
-        # height and scroll vertically instead of being squeezed/pinched
-        # into whatever height the window happens to have. widgetResizable
-        # lets the content still stretch to fill a taller window.
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(widget)
-        idx = self.tabs.addTab(scroll, QIcon(), label)
+        idx = self.tabs.addTab(widget, QIcon(), label)
         self.tabs.setTabToolTip(idx, label)
 
         base = Path(HERE) / "icons" / "material"
@@ -1161,6 +1265,7 @@ class AyecamQt(QMainWindow):
         layout = QHBoxLayout(central)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
+        self._main_layout = layout
 
         # ---- preview (left) ----
         left = QWidget()
@@ -1174,32 +1279,95 @@ class AyecamQt(QMainWindow):
         self.preview_label.setMouseTracking(True)
         self.preview_label.installEventFilter(self)
         left_layout.addWidget(self.preview_label, 1)
-        layout.addWidget(left, 3)
+        layout.addWidget(left, 5)
 
         # ---- tabbed controls (right) ----
         self.tabs = QTabWidget()
         self.tabs.setTabBar(CenteredTabBar())
-        self.tabs.setMinimumWidth(480)
+        self.tabs.setMinimumWidth(360)
+        self.tabs.setMaximumWidth(430)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setExpanding(True)
+        self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        layout.addWidget(self.tabs, 1)
+        layout.addWidget(self.tabs, 2)
 
-        self._add_tab(self._build_effects_tab(), "video_camera_front", "Effects / Studio")
+        self._add_tab(self._build_effects_tab(), "video_camera_front", "Effects")
         self._add_tab(self._build_gestures_tab(), "sign_language", "Gestures")
-        self._add_tab(self._build_soundboard_tab(), "library_music", "Soundboard")
-        self._add_tab(self._build_sound_assign_tab(), "tune", "Sound Assign")
-        self._add_tab(self._build_settings_tab(), "settings", "Settings")
+        self._add_tab(self._build_soundboard_tab(), "library_music", "Sounds")
+        self._add_tab(self._build_sound_assign_tab(), "tune", "Assign")
         self._add_tab(self._build_presets_tab(), "settings", "Presets")
+        self._add_tab(self._build_settings_tab(), "settings", "Settings")
         self._add_tab(self._build_api_tab(), "api", "HTTP API")
+
+    def _apply_ui_mode(self):
+        mode = str(self.settings.get("ui_mode", "New"))
+        classic = mode.lower() == "classic"
+        if hasattr(self, "_main_layout"):
+            # Classic uses the older roomier spacing; New keeps it tight.
+            if classic:
+                self._main_layout.setContentsMargins(6, 6, 6, 6)
+                self._main_layout.setSpacing(6)
+            else:
+                self._main_layout.setContentsMargins(2, 2, 2, 2)
+                self._main_layout.setSpacing(2)
+        if hasattr(self, "tabs"):
+            if classic:
+                # Classic mode restores the OG tab feel from my friend's build:
+                # bigger pill tabs and roomier controls. The tab row can scroll
+                # if it gets crowded (that's the old behavior).
+                self.tabs.setMinimumWidth(340)
+                self.tabs.setMaximumWidth(420)
+                self.tabs.setUsesScrollButtons(True)
+                self.tabs.tabBar().setExpanding(False)
+                self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
+                self.tabs.tabBar().setUsesScrollButtons(True)
+                self._apply_classic_tab_style()
+            else:
+                self.tabs.setMinimumWidth(360)
+                self.tabs.setMaximumWidth(430)
+                self.tabs.setUsesScrollButtons(False)
+                self.tabs.tabBar().setExpanding(True)
+                self.tabs.tabBar().setUsesScrollButtons(False)
+                self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
+                # Compact tabs so all 7 fit without the awkward scroll arrows.
+                self.tabs.tabBar().setStyleSheet(
+                    "QTabBar::tab { min-width: 0px; min-height: 20px; padding: 2px 4px; margin-right: 1px; border-radius: 9px; font-size: 9px; }")
+
+    def _apply_classic_tab_style(self):
+        """Use the OG tab look when Classic UI mode is selected."""
+        if not hasattr(self, "tabs"):
+            return
+        name = str(self.settings.get("theme", "Monochrome"))
+        if name in ("Monochrome", "Christmas Dark"):
+            self.tabs.tabBar().setStyleSheet(
+                "QTabBar::tab { background: #1a1a1a; color: #e0e0e0; min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border: none; border-radius: 15px; }"
+                "QTabBar::tab:hover { background: #2a2a2a; }"
+                "QTabBar::tab:selected { background: #ffffff; color: #111114; }")
+        elif name == "Blue":
+            self.tabs.tabBar().setStyleSheet(
+                "QTabBar::tab { background: #18263a; color: #e6f0ff; min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border: none; border-radius: 15px; }"
+                "QTabBar::tab:hover { background: #223754; }"
+                "QTabBar::tab:selected { background: #4da3ff; color: #07111f; }")
+        else:
+            # Noctalia / default
+            self.tabs.tabBar().setStyleSheet(
+                "QTabBar::tab { background: #2a2a3e; color: #e0e0ff; min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border: none; border-radius: 15px; }"
+                "QTabBar::tab:hover { background: #3a3a4e; }"
+                "QTabBar::tab:selected { background: #e0e0ff; color: #111114; }")
 
     # ---- tab 0: Effects / Studio ----
     def _build_effects_tab(self):
         tab = QWidget()
         t = QVBoxLayout(tab)
-        t.setContentsMargins(8, 8, 8, 8)
-        t.setSpacing(6)
+        t.setContentsMargins(2, 2, 2, 2)
+        t.setSpacing(2)
 
         cam_box = QFrame()
         cam_lay = QVBoxLayout(cam_box)
+        cam_lay.setContentsMargins(4, 4, 4, 4)
+        cam_lay.setSpacing(2)
         cam_lay.addWidget(QLabel("Camera / Output"))
         cam_row = QHBoxLayout()
         cam_row.addWidget(QLabel("Input:"))
@@ -1230,73 +1398,78 @@ class AyecamQt(QMainWindow):
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop)
-        self.shot_btn = QPushButton("Save Screenshot")
+        row2.addWidget(self.start_btn)
+        row2.addWidget(self.stop_btn)
+        cam_lay.addLayout(row2)
+        row3 = QHBoxLayout()
+        self.shot_btn = QPushButton("Screenshot")
         self.shot_btn.clicked.connect(self._save_screenshot)
-        self.open_shots_btn = QPushButton("Open Shots")
+        self.open_shots_btn = QPushButton("Shots")
         self.open_shots_btn.clicked.connect(self._open_screenshots_folder)
-        self.flip_preview_btn = QPushButton("Flip Preview: OFF")
+        self.flip_preview_btn = QPushButton("Flip: OFF")
         self.flip_preview_btn.setCheckable(True)
         self.flip_preview_btn.blockSignals(True)
         self.flip_preview_btn.setChecked(self._preview_mirrored)
         self.flip_preview_btn.setText(
-            "Flip Preview: " + ("ON" if self._preview_mirrored else "OFF"))
+            "Flip: " + ("ON" if self._preview_mirrored else "OFF"))
         self.flip_preview_btn.blockSignals(False)
         self.flip_preview_btn.toggled.connect(self._toggle_preview_flip)
-        row2.addWidget(self.start_btn)
-        row2.addWidget(self.stop_btn)
-        row2.addWidget(self.shot_btn)
-        row2.addWidget(self.open_shots_btn)
-        row2.addWidget(self.flip_preview_btn)
-        cam_lay.addLayout(row2)
+        row3.addWidget(self.shot_btn)
+        row3.addWidget(self.open_shots_btn)
+        row3.addWidget(self.flip_preview_btn)
+        cam_lay.addLayout(row3)
         t.addWidget(cam_box)
 
         qx = QFrame()
         qx_lay = QVBoxLayout(qx)
-        qx_lay.addWidget(QLabel("Quick Toggles"))
+        qx_lay.setContentsMargins(4, 4, 4, 4)
+        qx_lay.setSpacing(2)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Toggles:"))
         for name in ("goku_teleport", "face_pixelate", "glitch"):
-            row = QHBoxLayout()
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
             row.addWidget(btn)
-            if name == "face_pixelate":
-                # Pixel block size dropdown (16/32/64) — updates preview live.
-                row.addWidget(QLabel("Pixel size:"))
-                self.pixel_size_combo = QComboBox()
-                self.pixel_size_combo.addItems(["8", "16", "32", "64"])
-                self.pixel_size_combo.setCurrentText("32")
-                self.pixel_size_combo.currentTextChanged.connect(
-                    self._on_pixel_size_changed)
-                row.addWidget(self.pixel_size_combo)
-            qx_lay.addLayout(row)
             self._toggle_buttons[name] = btn
+        qx_lay.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("Pixel:"))
+        self.pixel_size_combo = QComboBox()
+        self.pixel_size_combo.addItems(["8", "16", "32", "64"])
+        self.pixel_size_combo.setCurrentText("32")
+        self.pixel_size_combo.currentTextChanged.connect(
+            self._on_pixel_size_changed)
+        row2.addWidget(self.pixel_size_combo)
         release_btn = QPushButton("Release All")
         release_btn.clicked.connect(self._release_all_effects)
-        qx_lay.addWidget(release_btn)
+        row2.addWidget(release_btn)
+        qx_lay.addLayout(row2)
         t.addWidget(qx)
 
         ov = QFrame()
         ov_lay = QVBoxLayout(ov)
-        ov_lay.addWidget(QLabel("Overlay Effects"))
+        ov_lay.setContentsMargins(4, 3, 4, 3)
+        ov_lay.setSpacing(2)
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(QLabel("Overlays:"))
         for name in ("face_overlay", "full_overlay"):
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
-            ov_lay.addWidget(btn)
+            btn_row.addWidget(btn)
             self._toggle_buttons[name] = btn
-        pick_btn = QPushButton("Pick Overlay Image")
-        pick_btn.clicked.connect(self._pick_overlay_image)
-        ov_lay.addWidget(pick_btn)
-        # Live preview of the shared overlay image (Face Overlay / Full Overlay).
-        # Vertical layout with a capped box: the pixmap never widens the panel,
-        # and the caption wraps underneath instead of adding to the row width.
-        ov_lay.addWidget(QLabel("Preview:"))
+        ov_lay.addLayout(btn_row)
+        ov_row = QHBoxLayout()
         self.overlay_preview_label = self._make_preview_label()
-        ov_lay.addWidget(self.overlay_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.overlay_caption = QLabel("No overlay image selected")
+        ov_row.addWidget(self.overlay_preview_label, 0, Qt.AlignmentFlag.AlignTop)
+        ov_side = QVBoxLayout()
+        pick_btn = QPushButton("Pick Overlay")
+        pick_btn.clicked.connect(self._pick_overlay_image)
+        ov_side.addWidget(pick_btn)
+        self.overlay_caption = QLabel("No overlay")
         self.overlay_caption.setWordWrap(True)
-        self.overlay_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        ov_lay.addWidget(self.overlay_caption)
+        ov_side.addWidget(self.overlay_caption)
         fade_row = QHBoxLayout()
-        fade_row.addWidget(QLabel("Fade seconds:"))
+        fade_row.addWidget(QLabel("Fade:"))
         self.fade_spin = QDoubleSpinBox()
         self.fade_spin.setRange(0.0, 10.0)
         self.fade_spin.setSingleStep(0.1)
@@ -1304,35 +1477,40 @@ class AyecamQt(QMainWindow):
         self.fade_spin.valueChanged.connect(self._on_fade_changed)
         fade_row.addWidget(self.fade_spin)
         fade_row.addStretch(1)
-        ov_lay.addLayout(fade_row)
+        ov_side.addLayout(fade_row)
+        ov_row.addLayout(ov_side, 1)
+        ov_lay.addLayout(ov_row)
         t.addWidget(ov)
 
         # Transform PNG gets its own panel (toggle, image, size, anchor,
         # and its own fade) so it stays separate from the shared overlays.
         tx = QFrame()
         tx_lay = QVBoxLayout(tx)
-        tx_lay.addWidget(QLabel("Transform PNG"))
+        tx_lay.setContentsMargins(4, 3, 4, 3)
+        tx_lay.setSpacing(2)
+        top_row = QHBoxLayout()
+        top_row.addWidget(QLabel("Transform PNG"))
         _tx_btn = QPushButton(f"{self.TOGGLE_LABELS['transform_png']}: OFF")
         _tx_btn.clicked.connect(
             lambda _c=False: self._toggle_effect("transform_png"))
-        tx_lay.addWidget(_tx_btn)
+        top_row.addWidget(_tx_btn)
         self._toggle_buttons["transform_png"] = _tx_btn
-        transform_pick_btn = QPushButton("Pick Transform Image")
+        transform_pick_btn = QPushButton("Pick Image")
         transform_pick_btn.clicked.connect(self._pick_transform_image)
-        tx_lay.addWidget(transform_pick_btn)
-        # Live preview of the Transform PNG image (separate slot from the
-        # shared overlay image). Fixed-size box, caption below, so picking
-        # an image never changes the panel width.
-        tx_lay.addWidget(QLabel("Preview:"))
+        top_row.addWidget(transform_pick_btn)
+        tx_lay.addLayout(top_row)
+
+        tx_row = QHBoxLayout()
         self.transform_preview_label = self._make_preview_label()
-        tx_lay.addWidget(self.transform_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.transform_caption = QLabel("No transform image selected")
+        tx_row.addWidget(self.transform_preview_label, 0, Qt.AlignmentFlag.AlignTop)
+        tx_side = QVBoxLayout()
+        tx_side.setSpacing(2)
+        self.transform_caption = QLabel("No transform image")
         self.transform_caption.setWordWrap(True)
-        self.transform_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        tx_lay.addWidget(self.transform_caption)
-        # Transform PNG size: multiplier on the silhouette fit (100% = as-is).
+        tx_side.addWidget(self.transform_caption)
+
         size_row = QHBoxLayout()
-        size_row.addWidget(QLabel("Transform PNG size:"))
+        size_row.addWidget(QLabel("Size"))
         self.transform_size_slider = QSlider(Qt.Orientation.Horizontal)
         self.transform_size_slider.setRange(50, 300)
         self.transform_size_slider.setSingleStep(1)
@@ -1344,20 +1522,18 @@ class AyecamQt(QMainWindow):
         self.transform_size_spin.setRange(50, 300)
         self.transform_size_spin.setSuffix("%")
         self.transform_size_spin.setValue(max(50, min(300, _pct)))
-        self.transform_size_spin.setFixedWidth(72)
+        self.transform_size_spin.setFixedWidth(68)
         size_row.addWidget(self.transform_size_spin)
-        tx_lay.addLayout(size_row)
+        tx_side.addLayout(size_row)
         self.transform_size_slider.valueChanged.connect(self._on_transform_size_changed)
         self.transform_size_spin.valueChanged.connect(self._on_transform_size_changed)
-        # Anchor override + live indicator. Auto: silhouette touches no
-        # frame edge = standing -> bottom; touches any edge = sitting ->
-        # middle. Manual Bottom/Middle override the guess.
+
         anchor_row = QHBoxLayout()
-        anchor_row.addWidget(QLabel("Anchor:"))
+        anchor_row.addWidget(QLabel("Anchor"))
         self.transform_anchor_combo = QComboBox()
         self.transform_anchor_combo.addItem("Auto", "auto")
-        self.transform_anchor_combo.addItem("Bottom (standing)", "bottom")
-        self.transform_anchor_combo.addItem("Middle (sitting)", "middle")
+        self.transform_anchor_combo.addItem("Bottom", "bottom")
+        self.transform_anchor_combo.addItem("Middle", "middle")
         _amode = str(self.settings.get("transform_anchor_mode", "auto"))
         _idx = self.transform_anchor_combo.findData(_amode)
         if _idx >= 0:
@@ -1365,43 +1541,28 @@ class AyecamQt(QMainWindow):
         self.transform_anchor_combo.currentIndexChanged.connect(
             self._on_transform_anchor_changed)
         anchor_row.addWidget(self.transform_anchor_combo, 1)
-        tx_lay.addLayout(anchor_row)
-        self.transform_anchor_label = QLabel("Anchor: no person detected")
-        self.transform_anchor_label.setWordWrap(True)
-        tx_lay.addWidget(self.transform_anchor_label)
-        # Manual drag position: X/Y offset in frame pixels applied on top of
-        # the auto-computed placement, so you can move the PNG wherever you
-        # want (including partially off-screen).
+        self.transform_anchor_label = QLabel("no person")
+        anchor_row.addWidget(self.transform_anchor_label, 1)
+        tx_side.addLayout(anchor_row)
+
         offset_row = QHBoxLayout()
-        offset_row.addWidget(QLabel("Position X:"))
+        offset_row.addWidget(QLabel("X"))
         self.transform_offset_x_spin = QSpinBox()
         self.transform_offset_x_spin.setRange(-4096, 4096)
         self.transform_offset_x_spin.setSingleStep(10)
         self.transform_offset_x_spin.setValue(int(
             self.settings.get("transform_offset_x", 0)))
-        self.transform_offset_x_spin.setFixedWidth(90)
+        self.transform_offset_x_spin.setFixedWidth(58)
         offset_row.addWidget(self.transform_offset_x_spin)
-        offset_row.addWidget(QLabel("Position Y:"))
+        offset_row.addWidget(QLabel("Y"))
         self.transform_offset_y_spin = QSpinBox()
         self.transform_offset_y_spin.setRange(-4096, 4096)
         self.transform_offset_y_spin.setSingleStep(10)
         self.transform_offset_y_spin.setValue(int(
             self.settings.get("transform_offset_y", 0)))
-        self.transform_offset_y_spin.setFixedWidth(90)
+        self.transform_offset_y_spin.setFixedWidth(58)
         offset_row.addWidget(self.transform_offset_y_spin)
-        reset_btn = QPushButton("Reset position")
-        reset_btn.setFixedWidth(100)
-        reset_btn.clicked.connect(self._on_transform_offset_reset)
-        offset_row.addWidget(reset_btn)
-        offset_row.addStretch(1)
-        tx_lay.addLayout(offset_row)
-        self.transform_offset_x_spin.valueChanged.connect(
-            self._on_transform_offset_changed)
-        self.transform_offset_y_spin.valueChanged.connect(
-            self._on_transform_offset_changed)
-        # Transform PNG's own fade, independent of the shared overlay fade.
-        tx_fade_row = QHBoxLayout()
-        tx_fade_row.addWidget(QLabel("Fade seconds:"))
+        offset_row.addWidget(QLabel("Fade"))
         self.transform_fade_spin = QDoubleSpinBox()
         self.transform_fade_spin.setRange(0.0, 10.0)
         self.transform_fade_spin.setSingleStep(0.1)
@@ -1409,48 +1570,57 @@ class AyecamQt(QMainWindow):
             self.settings.get("transform_fade_seconds",
                               self.settings.get("fade_seconds", 0.45))))
         self.transform_fade_spin.valueChanged.connect(self._on_transform_fade_changed)
-        tx_fade_row.addWidget(self.transform_fade_spin)
-        tx_fade_row.addStretch(1)
-        tx_lay.addLayout(tx_fade_row)
+        offset_row.addWidget(self.transform_fade_spin)
+        reset_btn = QPushButton("Reset")
+        reset_btn.clicked.connect(self._on_transform_offset_reset)
+        offset_row.addWidget(reset_btn)
+        tx_side.addLayout(offset_row)
+        self.transform_offset_x_spin.valueChanged.connect(
+            self._on_transform_offset_changed)
+        self.transform_offset_y_spin.valueChanged.connect(
+            self._on_transform_offset_changed)
+        tx_row.addLayout(tx_side, 1)
+        tx_lay.addLayout(tx_row)
         t.addWidget(tx)
+
+        bottom = QHBoxLayout()
 
         bg = QFrame()
         bg_lay = QVBoxLayout(bg)
-        bg_lay.addWidget(QLabel("Background"))
-        bg_btn = QPushButton("Recapture Background")
-        bg_btn.clicked.connect(self._request_bg_capture)
-        bg_lay.addWidget(bg_btn)
-        # Live preview of the captured background snapshot used as the plate
-        # behind the person for Goku/Glitch and Transform PNG. Fixed-size
-        # box so recapture never changes the panel width.
-        bg_lay.addWidget(QLabel("Preview:"))
+        bg_lay.setContentsMargins(4, 4, 4, 4)
+        bg_lay.setSpacing(2)
+        bg_row = QHBoxLayout()
         self.background_preview_label = self._make_preview_label()
-        bg_lay.addWidget(self.background_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.background_caption = QLabel("Background: not captured")
-        self.background_caption.setWordWrap(True)
-        self.background_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        bg_lay.addWidget(self.background_caption)
-        self.bg_status_label = QLabel("Background: not captured")
-        bg_lay.addWidget(self.bg_status_label)
-        t.addWidget(bg)
-
-        plug = QFrame()
-        plug_lay = QVBoxLayout(plug)
-        plug_lay.addWidget(QLabel("Plugins / Scripts"))
-        import_btn = QPushButton("Import Script (.py)")
+        bg_row.addWidget(self.background_preview_label, 0, Qt.AlignmentFlag.AlignTop)
+        bg_side = QVBoxLayout()
+        bg_side.setSpacing(2)
+        bg_btn = QPushButton("Recapture BG")
+        bg_btn.clicked.connect(self._request_bg_capture)
+        bg_side.addWidget(bg_btn)
+        self.bg_status_label = QLabel("Not captured")
+        self.bg_status_label.setWordWrap(True)
+        bg_side.addWidget(self.bg_status_label)
+        import_btn = QPushButton("Import Script")
         import_btn.clicked.connect(self._import_script)
-        plug_lay.addWidget(import_btn)
+        bg_side.addWidget(import_btn)
         self.effects_label = QLabel(f"Effects: {len(self.effect_names)} loaded")
-        plug_lay.addWidget(self.effects_label)
-        t.addWidget(plug)
+        self.effects_label.setWordWrap(True)
+        bg_side.addWidget(self.effects_label)
+        bg_row.addLayout(bg_side, 1)
+        bg_lay.addLayout(bg_row)
+        bottom.addWidget(bg, 1)
 
         log_box = QFrame()
         log_lay = QVBoxLayout(log_box)
-        log_lay.addWidget(QLabel("Status"))
+        log_lay.setContentsMargins(4, 4, 4, 4)
+        log_lay.setSpacing(2)
         self.status_text = QTextEdit()
         self.status_text.setReadOnly(True)
+        self.status_text.setMinimumHeight(30)
+        self.status_text.setMaximumHeight(44)
         log_lay.addWidget(self.status_text, 1)
-        t.addWidget(log_box, 1)
+        bottom.addWidget(log_box, 1)
+        t.addLayout(bottom, 0)
         return tab
 
     # ---- tab 1: Gestures ----
@@ -1546,8 +1716,7 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
-        intro = QLabel("Click a sound to play it. Click rapidly to re-trigger — "
-                       "each click starts a fresh playback.")
+        intro = QLabel("Click a sound to play it! add sounds to play")
         intro.setWordWrap(True)
         intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         t.addWidget(intro)
@@ -1670,6 +1839,13 @@ class AyecamQt(QMainWindow):
         self.theme_combo.setCurrentText(str(self.settings.get("theme", "Monochrome")))
         row.addWidget(self.theme_combo, 1)
         lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("UI mode:"))
+        self.ui_mode_combo = QComboBox()
+        self.ui_mode_combo.addItems(["New", "Classic"])
+        self.ui_mode_combo.setCurrentText(str(self.settings.get("ui_mode", "New")))
+        row.addWidget(self.ui_mode_combo, 1)
+        lay.addLayout(row)
 
         lay = section("Camera / Output (applies on next Start)")
         row = QHBoxLayout()
@@ -1745,6 +1921,7 @@ class AyecamQt(QMainWindow):
 
         # wire signals after initial values are set
         self.theme_combo.currentTextChanged.connect(self._on_theme_changed)
+        self.ui_mode_combo.currentTextChanged.connect(self._on_ui_mode_changed)
         self.res_combo.currentIndexChanged.connect(self._on_resolution_changed)
         self.fps_spin.valueChanged.connect(self._on_fps_changed)
         self.vcam_edit.editingFinished.connect(self._on_vcam_changed)
@@ -1769,6 +1946,12 @@ class AyecamQt(QMainWindow):
         self._save_settings()
         self._apply_theme(name)
         self._log(f"Theme switched to {name}")
+
+    def _on_ui_mode_changed(self, name):
+        self.settings["ui_mode"] = name
+        self._save_settings()
+        self._apply_ui_mode()
+        self._log(f"UI mode switched to {name}")
 
     def _on_resolution_changed(self, _idx):
         wh = self.res_combo.currentData()
@@ -2248,14 +2431,14 @@ class AyecamQt(QMainWindow):
         sideways. The pixmap is scaled down to fit inside this fixed box.
         """
         label = QLabel()
-        label.setFixedSize(280, 220)
+        label.setFixedSize(64, 44)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet(
             "background-color: #000; color: #aaa; border: 1px solid #444;")
         return label
 
     @staticmethod
-    def _scaled_pixmap(img: np.ndarray, max_w: int = 276, max_h: int = 216) -> QPixmap:
+    def _scaled_pixmap(img: np.ndarray, max_w: int = 60, max_h: int = 40) -> QPixmap:
         """BGR/uint8 numpy image -> QPixmap fitted inside the given box."""
         if img is None:
             return QPixmap()
@@ -2290,17 +2473,20 @@ class AyecamQt(QMainWindow):
             if img is None:
                 label.clear()
                 caption.setText(empty_text)
+                label.setToolTip(empty_text)
                 return
             label.setPixmap(self._scaled_pixmap(img))
             size = f"{img.shape[1]}x{img.shape[0]}"
-            caption.setText(f"{self._short_display_name(path)} ({size})")
+            text = f"{self._short_display_name(path)} ({size})"
+            caption.setText(text)
+            label.setToolTip(f"{os.path.basename(path) if path else text} ({size})")
 
         _show(self.overlay_preview_label, self.overlay_caption,
               self._load_image_slot("face_overlay", "overlay_img"),
-              self.overlay_path, "No overlay image selected")
+              self.overlay_path, "No overlay")
         _show(self.transform_preview_label, self.transform_caption,
               self._load_image_slot("transform_png", "transform_img"),
-              self.transform_path, "No transform image selected")
+              self.transform_path, "No transform image")
 
     def _load_image_slot(self, effect_name: str, attr: str):
         """Return the effect's current image slot, or None."""
@@ -2570,12 +2756,14 @@ class AyecamQt(QMainWindow):
         if img is None:
             label.clear()
             if caption is not None:
-                caption.setText("Background: not captured")
+                caption.setText("No background")
+            label.setToolTip("No background captured")
             return
         label.setPixmap(self._scaled_pixmap(img))
+        text = f"BG {img.shape[1]}x{img.shape[0]}"
         if caption is not None:
-            caption.setText(
-                f"Captured background ({img.shape[1]}x{img.shape[0]})")
+            caption.setText(text)
+        label.setToolTip(text)
 
     def _request_bg_capture(self):
         if self.state["background"] is not None:
@@ -2655,7 +2843,7 @@ class AyecamQt(QMainWindow):
         self.settings["preview_mirrored"] = self._preview_mirrored
         self._save_settings()
         if hasattr(self, "flip_preview_btn"):
-            self.flip_preview_btn.setText(f"Flip Preview: {'ON' if checked else 'OFF'}")
+            self.flip_preview_btn.setText(f"Flip: {'ON' if checked else 'OFF'}")
         self._log(f"Preview mirror: {'ON' if checked else 'OFF'}")
 
     def _toggle_preview_flip_shortcut(self):
