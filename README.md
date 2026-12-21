@@ -38,9 +38,12 @@ If virtual camera setup is missing, the app can still run in preview mode.
 - `Ctrl+S` — save a screenshot of the current preview
 - `Ctrl+F` — flip/mirror the preview
 - `Ctrl+R` — rescan cameras (only while stopped)
+- `Ctrl+M` — toggle New/Classic UI (handy for getting back from Classic)
 - `Esc` — panic stop (stop camera + sounds)
 
 The window size/position is remembered between runs, and screenshots are saved to `screenshots/`.
+
+Popups (save failed, preset load blocked while the camera is running, and similar) play a short alert sound from `sounds/alert-6-by-vj.mp3`.
 
 ## Themes and UI modes
 
@@ -49,7 +52,7 @@ Open **Settings** to change:
 - **Theme:** Monochrome, Noctalia, Christmas Dark, Blue
 - **UI mode:**
   - **New:** compact layout with short top tabs that fit without the left/right scroll arrows
-  - **Classic:** the OG roomier layout and pill tabs from the original build
+  - **Classic:** a literal rebuild of the OG UI from the original `app_qt.py`, with scrollable tabs and big previews
 
 Both choices are saved in `settings.json`.
 

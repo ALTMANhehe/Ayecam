@@ -88,6 +88,7 @@ SOUNDS_FILE = os.path.join(HERE, "sounds.json")
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 PRESETS_FILE = os.path.join(HERE, "presets.json")
 API_PORT = 8765
+ALERT_SOUND = os.path.join(HERE, "sounds", "alert-6-by-vj.mp3")
 
 NOCTALIA_QSS = """
 QMainWindow { background: #1a1a2e; color: #e0e0ff; }
@@ -303,6 +304,12 @@ QSlider::handle:horizontal {
 QScrollBar:vertical { background: #0f1724; width: 10px; margin: 0; }
 QScrollBar::handle:vertical { background: #3a5f8f; border-radius: 5px; min-height: 24px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
+
+CLASSIC_QSS_PATCH = """
+/* OG button/tab sizing for Classic UI mode */
+QPushButton { padding: 8px 16px; }
+QTabBar::tab { min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border-radius: 15px; font-size: 10px; }
 """
 
 THEMES = {
@@ -946,7 +953,7 @@ class AyecamQt(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ayecam — Webcam Effects Studio")
+        self.setWindowTitle("Ayecam - Webcam Effects Studio (dont ask why its called ayecam)")
         self.resize(1280, 800)
         self.setMinimumSize(1000, 700)
         self.setAcceptDrops(True)
@@ -1072,7 +1079,7 @@ class AyecamQt(QMainWindow):
         self._apply_theme(str(self.settings.get("theme", "Monochrome")))
         self._refresh_image_previews()
         self._log("Ready. Pick a camera and press Start.")
-        self._log("Shortcuts: Ctrl+S screenshot, Ctrl+F flip preview, Ctrl+R refresh cameras, Esc stop.")
+        self._log("Shortcuts: Ctrl+S screenshot, Ctrl+F flip preview, Ctrl+R refresh cameras, Ctrl+M UI mode, Esc stop.")
         self._log("Effects loaded: " + (", ".join(self.effect_names) if self.effect_names else "(none)"))
         # quick startup checks (simple stuff so it's easier to debug)
         missing_models = [m for m in (MODEL_HAND, MODEL_SEG, MODEL_FACE) if not os.path.exists(os.path.join(HERE, m))]
@@ -1163,14 +1170,22 @@ class AyecamQt(QMainWindow):
             ("Ctrl+S", self._save_screenshot),
             ("Ctrl+F", self._toggle_preview_flip_shortcut),
             ("Ctrl+R", self._refresh_cameras),
+            ("Ctrl+M", self._toggle_ui_mode_shortcut),
             ("Esc", self._panic_stop),
         )
         for key, slot in shortcuts:
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
 
+    def _toggle_ui_mode_shortcut(self):
+        """Escape hatch for getting back from the literal OG Classic layout."""
+        current = str(self.settings.get("ui_mode", "New")).lower()
+        self._on_ui_mode_changed("New" if current == "classic" else "Classic")
+
     def _apply_theme(self, name: str):
         qss = THEMES.get(name, MONOCHROME_QSS)
+        if str(self.settings.get("ui_mode", "New")).lower() == "classic":
+            qss = qss + CLASSIC_QSS_PATCH
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(qss)
@@ -1235,6 +1250,30 @@ class AyecamQt(QMainWindow):
         elif path:
             self._log(f"Could not play sound: {name}")
 
+    def _play_alert(self):
+        # little alert sound for popups (my friend said it was funny)
+        try:
+            if os.path.exists(ALERT_SOUND):
+                _play_sound_file(ALERT_SOUND)
+        except Exception:
+            pass
+
+    def _warn_popup(self, title, text):
+        self._play_alert()
+        QMessageBox.warning(self, title, text)
+
+    def _info_popup(self, title, text):
+        self._play_alert()
+        QMessageBox.information(self, title, text)
+
+    def _ask_popup(self, title, text):
+        self._play_alert()
+        answer = QMessageBox.question(
+            self, title, text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
     def _on_effect_sound(self, effect_name: str):
         sound_name = self.effect_sounds.get(effect_name)
         if sound_name:
@@ -1244,6 +1283,568 @@ class AyecamQt(QMainWindow):
 
     def _on_tab_changed(self, idx):
         self.tabs.tabBar().update()
+
+
+    # ---- OG UI builders copied from the original app_qt.py ----
+
+    def _og_add_tab(self, widget, icon_name, label):
+        # Wrap each tab in a scroll area so its contents keep their natural
+        # height and scroll vertically instead of being squeezed/pinched
+        # into whatever height the window happens to have. widgetResizable
+        # lets the content still stretch to fill a taller window.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(widget)
+        idx = self.tabs.addTab(scroll, QIcon(), label)
+        self.tabs.setTabToolTip(idx, label)
+
+        base = Path(HERE) / "icons" / "material"
+        raw = QPixmap(str(base / f"{icon_name}-filled.png"))
+        if raw.isNull():
+            raw = QPixmap(str(base / f"{icon_name}.png"))
+
+        light_pix = _tint_pixmap(raw, "#e4e4e7", size=20)
+        dark_pix = _tint_pixmap(raw, "#111114", size=20)
+        self.tabs.tabBar().icon_cache[idx] = (light_pix, dark_pix)
+        return idx
+
+    def _og_build_ui(self):
+        # The OG layout owns its own spacing/tab sizing. Clear the New-mode
+        # layout handle so mode helpers don't keep poking it.
+        self._main_layout = None
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+
+        # ---- preview (left) ----
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        self.preview_label = QLabel("Preview")
+        self.preview_label.setMinimumSize(640, 480)
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setStyleSheet("background-color: #000; color: #fff;")
+        self.preview_label.setScaledContents(False)
+        self.preview_label.setMouseTracking(True)
+        self.preview_label.installEventFilter(self)
+        left_layout.addWidget(self.preview_label, 1)
+        layout.addWidget(left, 3)
+
+        # ---- tabbed controls (right) ----
+        self.tabs = QTabWidget()
+        self.tabs.setTabBar(CenteredTabBar())
+        self.tabs.setMinimumWidth(480)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        layout.addWidget(self.tabs, 1)
+
+        self._og_add_tab(self._og_build_effects_tab(), "video_camera_front", "Effects / Studio")
+        self._og_add_tab(self._og_build_gestures_tab(), "sign_language", "Gestures")
+        self._og_add_tab(self._og_build_soundboard_tab(), "library_music", "Soundboard")
+        self._og_add_tab(self._og_build_sound_assign_tab(), "tune", "Sound Assign")
+        self._og_add_tab(self._og_build_settings_tab(), "settings", "Settings")
+        self._og_add_tab(self._og_build_api_tab(), "api", "HTTP API")
+
+    def _og_build_effects_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        t.setSpacing(6)
+
+        cam_box = QFrame()
+        cam_lay = QVBoxLayout(cam_box)
+        cam_lay.addWidget(QLabel("Camera / Output"))
+        cam_row = QHBoxLayout()
+        cam_row.addWidget(QLabel("Input:"))
+        self.cam_combo = QComboBox()
+        for c in self.available_cameras:
+            self.cam_combo.addItem(platform_layer.camera_label(c), c)
+        if not self.available_cameras:
+            self.cam_combo.addItem("(no cameras found)", -1)
+        cam_row.addWidget(self.cam_combo, 1)
+        cam_lay.addLayout(cam_row)
+        row2 = QHBoxLayout()
+        self.start_btn = QPushButton("Start")
+        self.start_btn.clicked.connect(self._start)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self._stop)
+        row2.addWidget(self.start_btn)
+        row2.addWidget(self.stop_btn)
+        cam_lay.addLayout(row2)
+        t.addWidget(cam_box)
+
+        qx = QFrame()
+        qx_lay = QVBoxLayout(qx)
+        qx_lay.addWidget(QLabel("Quick Toggles"))
+        for name in ("goku_teleport", "face_pixelate", "glitch"):
+            row = QHBoxLayout()
+            btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
+            btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
+            row.addWidget(btn)
+            if name == "face_pixelate":
+                # Pixel block size dropdown (16/32/64) — updates preview live.
+                row.addWidget(QLabel("Pixel size:"))
+                self.pixel_size_combo = QComboBox()
+                self.pixel_size_combo.addItems(["8", "16", "32", "64"])
+                self.pixel_size_combo.setCurrentText("32")
+                self.pixel_size_combo.currentTextChanged.connect(
+                    self._on_pixel_size_changed)
+                row.addWidget(self.pixel_size_combo)
+            qx_lay.addLayout(row)
+            self._toggle_buttons[name] = btn
+        release_btn = QPushButton("Release All")
+        release_btn.clicked.connect(self._release_all_effects)
+        qx_lay.addWidget(release_btn)
+        t.addWidget(qx)
+
+        ov = QFrame()
+        ov_lay = QVBoxLayout(ov)
+        ov_lay.addWidget(QLabel("Overlay Effects"))
+        for name in ("face_overlay", "full_overlay"):
+            btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
+            btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
+            ov_lay.addWidget(btn)
+            self._toggle_buttons[name] = btn
+        pick_btn = QPushButton("Pick Overlay Image")
+        pick_btn.clicked.connect(self._pick_overlay_image)
+        ov_lay.addWidget(pick_btn)
+        # Live preview of the shared overlay image (Face Overlay / Full Overlay).
+        # Vertical layout with a capped box: the pixmap never widens the panel,
+        # and the caption wraps underneath instead of adding to the row width.
+        ov_lay.addWidget(QLabel("Preview:"))
+        self.overlay_preview_label = self._og_make_preview_label()
+        ov_lay.addWidget(self.overlay_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.overlay_caption = QLabel("No overlay image selected")
+        self.overlay_caption.setWordWrap(True)
+        self.overlay_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        ov_lay.addWidget(self.overlay_caption)
+        fade_row = QHBoxLayout()
+        fade_row.addWidget(QLabel("Fade seconds:"))
+        self.fade_spin = QDoubleSpinBox()
+        self.fade_spin.setRange(0.0, 10.0)
+        self.fade_spin.setSingleStep(0.1)
+        self.fade_spin.setValue(float(self.settings.get("fade_seconds", 1.0)))
+        self.fade_spin.valueChanged.connect(self._on_fade_changed)
+        fade_row.addWidget(self.fade_spin)
+        fade_row.addStretch(1)
+        ov_lay.addLayout(fade_row)
+        t.addWidget(ov)
+
+        # Transform PNG gets its own panel (toggle, image, size, anchor,
+        # and its own fade) so it stays separate from the shared overlays.
+        tx = QFrame()
+        tx_lay = QVBoxLayout(tx)
+        tx_lay.addWidget(QLabel("Transform PNG"))
+        _tx_btn = QPushButton(f"{self.TOGGLE_LABELS['transform_png']}: OFF")
+        _tx_btn.clicked.connect(
+            lambda _c=False: self._toggle_effect("transform_png"))
+        tx_lay.addWidget(_tx_btn)
+        self._toggle_buttons["transform_png"] = _tx_btn
+        transform_pick_btn = QPushButton("Pick Transform Image")
+        transform_pick_btn.clicked.connect(self._pick_transform_image)
+        tx_lay.addWidget(transform_pick_btn)
+        # Live preview of the Transform PNG image (separate slot from the
+        # shared overlay image). Fixed-size box, caption below, so picking
+        # an image never changes the panel width.
+        tx_lay.addWidget(QLabel("Preview:"))
+        self.transform_preview_label = self._og_make_preview_label()
+        tx_lay.addWidget(self.transform_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.transform_caption = QLabel("No transform image selected")
+        self.transform_caption.setWordWrap(True)
+        self.transform_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        tx_lay.addWidget(self.transform_caption)
+        # Transform PNG size: multiplier on the silhouette fit (100% = as-is).
+        size_row = QHBoxLayout()
+        size_row.addWidget(QLabel("Transform PNG size:"))
+        self.transform_size_slider = QSlider(Qt.Orientation.Horizontal)
+        self.transform_size_slider.setRange(50, 300)
+        self.transform_size_slider.setSingleStep(1)
+        self.transform_size_slider.setPageStep(10)
+        _pct = int(self.settings.get("transform_size_percent", 100))
+        self.transform_size_slider.setValue(max(50, min(300, _pct)))
+        size_row.addWidget(self.transform_size_slider, 1)
+        self.transform_size_spin = QSpinBox()
+        self.transform_size_spin.setRange(50, 300)
+        self.transform_size_spin.setSuffix("%")
+        self.transform_size_spin.setValue(max(50, min(300, _pct)))
+        self.transform_size_spin.setFixedWidth(72)
+        size_row.addWidget(self.transform_size_spin)
+        tx_lay.addLayout(size_row)
+        self.transform_size_slider.valueChanged.connect(self._on_transform_size_changed)
+        self.transform_size_spin.valueChanged.connect(self._on_transform_size_changed)
+        # Anchor override + live indicator. Auto: silhouette touches no
+        # frame edge = standing -> bottom; touches any edge = sitting ->
+        # middle. Manual Bottom/Middle override the guess.
+        anchor_row = QHBoxLayout()
+        anchor_row.addWidget(QLabel("Anchor:"))
+        self.transform_anchor_combo = QComboBox()
+        self.transform_anchor_combo.addItem("Auto", "auto")
+        self.transform_anchor_combo.addItem("Bottom (standing)", "bottom")
+        self.transform_anchor_combo.addItem("Middle (sitting)", "middle")
+        _amode = str(self.settings.get("transform_anchor_mode", "auto"))
+        _idx = self.transform_anchor_combo.findData(_amode)
+        if _idx >= 0:
+            self.transform_anchor_combo.setCurrentIndex(_idx)
+        self.transform_anchor_combo.currentIndexChanged.connect(
+            self._on_transform_anchor_changed)
+        anchor_row.addWidget(self.transform_anchor_combo, 1)
+        tx_lay.addLayout(anchor_row)
+        self.transform_anchor_label = QLabel("Anchor: no person detected")
+        self.transform_anchor_label.setWordWrap(True)
+        tx_lay.addWidget(self.transform_anchor_label)
+        # Manual drag position: X/Y offset in frame pixels applied on top of
+        # the auto-computed placement, so you can move the PNG wherever you
+        # want (including partially off-screen).
+        offset_row = QHBoxLayout()
+        offset_row.addWidget(QLabel("Position X:"))
+        self.transform_offset_x_spin = QSpinBox()
+        self.transform_offset_x_spin.setRange(-4096, 4096)
+        self.transform_offset_x_spin.setSingleStep(10)
+        self.transform_offset_x_spin.setValue(int(
+            self.settings.get("transform_offset_x", 0)))
+        self.transform_offset_x_spin.setFixedWidth(90)
+        offset_row.addWidget(self.transform_offset_x_spin)
+        offset_row.addWidget(QLabel("Position Y:"))
+        self.transform_offset_y_spin = QSpinBox()
+        self.transform_offset_y_spin.setRange(-4096, 4096)
+        self.transform_offset_y_spin.setSingleStep(10)
+        self.transform_offset_y_spin.setValue(int(
+            self.settings.get("transform_offset_y", 0)))
+        self.transform_offset_y_spin.setFixedWidth(90)
+        offset_row.addWidget(self.transform_offset_y_spin)
+        reset_btn = QPushButton("Reset position")
+        reset_btn.setFixedWidth(100)
+        reset_btn.clicked.connect(self._on_transform_offset_reset)
+        offset_row.addWidget(reset_btn)
+        offset_row.addStretch(1)
+        tx_lay.addLayout(offset_row)
+        self.transform_offset_x_spin.valueChanged.connect(
+            self._on_transform_offset_changed)
+        self.transform_offset_y_spin.valueChanged.connect(
+            self._on_transform_offset_changed)
+        # Transform PNG's own fade, independent of the shared overlay fade.
+        tx_fade_row = QHBoxLayout()
+        tx_fade_row.addWidget(QLabel("Fade seconds:"))
+        self.transform_fade_spin = QDoubleSpinBox()
+        self.transform_fade_spin.setRange(0.0, 10.0)
+        self.transform_fade_spin.setSingleStep(0.1)
+        self.transform_fade_spin.setValue(float(
+            self.settings.get("transform_fade_seconds",
+                              self.settings.get("fade_seconds", 0.45))))
+        self.transform_fade_spin.valueChanged.connect(self._on_transform_fade_changed)
+        tx_fade_row.addWidget(self.transform_fade_spin)
+        tx_fade_row.addStretch(1)
+        tx_lay.addLayout(tx_fade_row)
+        t.addWidget(tx)
+
+        bg = QFrame()
+        bg_lay = QVBoxLayout(bg)
+        bg_lay.addWidget(QLabel("Background"))
+        bg_btn = QPushButton("Recapture Background")
+        bg_btn.clicked.connect(self._request_bg_capture)
+        bg_lay.addWidget(bg_btn)
+        # Live preview of the captured background snapshot used as the plate
+        # behind the person for Goku/Glitch and Transform PNG. Fixed-size
+        # box so recapture never changes the panel width.
+        bg_lay.addWidget(QLabel("Preview:"))
+        self.background_preview_label = self._og_make_preview_label()
+        bg_lay.addWidget(self.background_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.background_caption = QLabel("Background: not captured")
+        self.background_caption.setWordWrap(True)
+        self.background_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        bg_lay.addWidget(self.background_caption)
+        self.bg_status_label = QLabel("Background: not captured")
+        bg_lay.addWidget(self.bg_status_label)
+        t.addWidget(bg)
+
+        plug = QFrame()
+        plug_lay = QVBoxLayout(plug)
+        plug_lay.addWidget(QLabel("Plugins / Scripts"))
+        import_btn = QPushButton("Import Script (.py)")
+        import_btn.clicked.connect(self._import_script)
+        plug_lay.addWidget(import_btn)
+        self.effects_label = QLabel(f"Effects: {len(self.effect_names)} loaded")
+        plug_lay.addWidget(self.effects_label)
+        t.addWidget(plug)
+
+        log_box = QFrame()
+        log_lay = QVBoxLayout(log_box)
+        log_lay.addWidget(QLabel("Status"))
+        self.status_text = QTextEdit()
+        self.status_text.setReadOnly(True)
+        log_lay.addWidget(self.status_text, 1)
+        t.addWidget(log_box, 1)
+        return tab
+
+    def _og_build_gestures_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        self.gesture_table = QTableWidget(0, 5)
+        self.gesture_table.setHorizontalHeaderLabels(
+            ["Gesture", "Mode", "Effect", "Active"])
+        self.gesture_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.gesture_table.verticalHeader().setVisible(False)
+        self.gesture_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        t.addWidget(self.gesture_table, 1)
+        btn_row = QHBoxLayout()
+        save_btn = QPushButton("Save Bindings")
+        save_btn.clicked.connect(self._save_bindings)
+        reset_btn = QPushButton("Reset to Defaults")
+        reset_btn.clicked.connect(self._reset_bindings)
+        btn_row.addWidget(save_btn)
+        btn_row.addWidget(reset_btn)
+        t.addLayout(btn_row)
+        self._rebuild_gesture_rows()
+        return tab
+
+    def _og_build_soundboard_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        intro = QLabel("Click a sound to play it. Click rapidly to re-trigger — "
+                       "each click starts a fresh playback.")
+        intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t.addWidget(intro)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.soundboard_host = QWidget()
+        self.soundboard_grid = QGridLayout(self.soundboard_host)
+        self.soundboard_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # Keep long sound names from forcing the grid (and tab) wider than
+        # the pane: clip/ellipsis instead of overflowing to the right.
+        self.soundboard_host.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        scroll.setWidget(self.soundboard_host)
+        t.addWidget(scroll, 1)
+        add_btn = QPushButton("Add Sound...")
+        add_btn.clicked.connect(self._add_sound_dialog)
+        t.addWidget(add_btn)
+        stop_btn = QPushButton("Stop All Sounds")
+        stop_btn.clicked.connect(_stop_all_sounds)
+        t.addWidget(stop_btn)
+        self._rebuild_soundboard()
+        return tab
+
+    def _og_build_sound_assign_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        intro = QLabel("Assign a sound to each effect. The sound plays when "
+                       "the effect is turned on (via button or gesture).")
+        intro.setWordWrap(True)
+        intro.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        t.addWidget(intro)
+        self.sound_assign_table = QTableWidget(0, 2)
+        self.sound_assign_table.setHorizontalHeaderLabels(["Effect", "Sound"])
+        # Stretch to the pane width (no right overflow); long names shrink
+        # instead of widening the table.
+        hdr = self.sound_assign_table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        hdr.setStretchLastSection(True)
+        self.sound_assign_table.verticalHeader().setVisible(False)
+        self.sound_assign_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        t.addWidget(self.sound_assign_table, 1)
+        self._rebuild_effect_sound_rows()
+        return tab
+
+    def _og_build_settings_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        t.setSpacing(6)
+
+        def section(title):
+            frame = QFrame()
+            lay = QVBoxLayout(frame)
+            lay.addWidget(QLabel(title))
+            t.addWidget(frame)
+            return lay
+
+        lay = section("Appearance")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Theme:"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(list(THEMES.keys()))
+        self.theme_combo.setCurrentText(str(self.settings.get("theme", "Monochrome")))
+        row.addWidget(self.theme_combo, 1)
+        lay.addLayout(row)
+
+        lay = section("Camera / Output (applies on next Start)")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Resolution:"))
+        self.res_combo = QComboBox()
+        for label, wh in (("640×480", (640, 480)), ("1280×720", (1280, 720)),
+                          ("800×600", (800, 600)), ("1024×768", (1024, 768)),
+                          ("1920×1080", (1920, 1080))):
+            self.res_combo.addItem(label, wh)
+        cur_res = (int(self.settings["width"]), int(self.settings["height"]))
+        idx = self.res_combo.findData(cur_res)
+        if idx >= 0:
+            self.res_combo.setCurrentIndex(idx)
+        row.addWidget(self.res_combo, 1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("FPS:"))
+        self.fps_spin = QSpinBox()
+        self.fps_spin.setRange(1, 60)
+        self.fps_spin.setValue(int(self.settings["fps"]))
+        row.addWidget(self.fps_spin)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Virtual camera:"))
+        self.vcam_edit = QLineEdit(str(self.settings["vcam_device"]))
+        row.addWidget(self.vcam_edit, 1)
+        lay.addLayout(row)
+
+        lay = section("Preview Selector")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Mode:"))
+        self.selector_combo = QComboBox()
+        self.selector_combo.addItem("Preview (composite)", "preview")
+        self.selector_combo.addItem("Greenscreen preview", "greenscreen")
+        cur_mode = str(self.settings.get("selector_mode", "preview"))
+        sidx = self.selector_combo.findData(cur_mode)
+        if sidx >= 0:
+            self.selector_combo.setCurrentIndex(sidx)
+        row.addWidget(self.selector_combo, 1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Chroma similarity:"))
+        self.chroma_slider = QSlider(Qt.Orientation.Horizontal)
+        self.chroma_slider.setRange(5, 100)
+        self.chroma_slider.setValue(int(round(float(self.settings.get("chroma_similarity", 0.35)) * 100)))
+        row.addWidget(self.chroma_slider, 1)
+        self.chroma_value_label = QLabel(f"{self.chroma_slider.value()}%")
+        row.addWidget(self.chroma_value_label)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Chroma key:"))
+        self.chroma_color_btn = QPushButton()
+        self._update_chroma_color_btn()
+        row.addWidget(self.chroma_color_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        note = QLabel("Greenscreen keying affects the preview only; the virtual "
+                      "camera output stays clean.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        lay = section("Overlay Fade (auto-fade)")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Fade seconds:"))
+        self.fade_spin_settings = QDoubleSpinBox()
+        self.fade_spin_settings.setRange(0.0, 10.0)
+        self.fade_spin_settings.setSingleStep(0.1)
+        self.fade_spin_settings.setValue(float(self.settings.get("fade_seconds", 1.0)))
+        row.addWidget(self.fade_spin_settings)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        # wire signals after initial values are set
+        self.theme_combo.currentTextChanged.connect(self._on_theme_changed)
+        self.res_combo.currentIndexChanged.connect(self._on_resolution_changed)
+        self.fps_spin.valueChanged.connect(self._on_fps_changed)
+        self.vcam_edit.editingFinished.connect(self._on_vcam_changed)
+        self.selector_combo.currentIndexChanged.connect(self._on_selector_changed)
+        self.chroma_slider.valueChanged.connect(self._on_chroma_similarity_changed)
+        self.chroma_color_btn.clicked.connect(self._pick_chroma_color)
+        self.fade_spin_settings.valueChanged.connect(
+            lambda v: self._set_fade(float(v), source="settings"))
+
+        t.addStretch(1)
+        return tab
+
+    def _og_build_api_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        info = QLabel(
+            f"HTTP API on http://127.0.0.1:{API_PORT}\n\n"
+            "GET  /                    → health check\n"
+            "GET  /api/status          → running state, camera, active effects\n"
+            "GET  /api/effects         → effect list with active states\n"
+            "GET  /api/sounds          → loaded sounds\n"
+            "GET  /api/gestures        → gesture bindings\n"
+            "POST /api/effect/<name>   → toggle effect (?active=1/0 to set)\n"
+            "POST /api/sound/<name>    → play a soundboard sound\n"
+            "POST /api/sounds/stop     → stop all playing sounds")
+        info.setStyleSheet("font-family: 'DejaVu Sans Mono', monospace;")
+        info.setWordWrap(True)
+        t.addWidget(info)
+        t.addWidget(QLabel("Requests:"))
+        self.api_log = QTextEdit()
+        self.api_log.setReadOnly(True)
+        t.addWidget(self.api_log, 1)
+        return tab
+
+    def _og_make_preview_label(self):
+        """Fixed-size black preview box for imported images/backgrounds.
+
+        The box never changes size when an image is picked, so picking a
+        picture cannot widen the panel or make the effects tab scroll
+        sideways. The pixmap is scaled down to fit inside this fixed box.
+        """
+        label = QLabel()
+        label.setFixedSize(280, 220)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setStyleSheet(
+            "background-color: #000; color: #aaa; border: 1px solid #444;")
+        return label
+
+    @staticmethod
+    def _og_scaled_pixmap(img: np.ndarray, max_w: int = 276, max_h: int = 216) -> QPixmap:
+        """BGR/uint8 numpy image -> QPixmap fitted inside the given box."""
+        if img is None:
+            return QPixmap()
+        if img.ndim == 2:
+            rgb = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+        elif img.shape[2] == 4:
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGRA2RGB)
+        else:
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        h, w = rgb.shape[:2]
+        if h <= 0 or w <= 0:
+            return QPixmap()
+        scale = min(max_w / w, max_h / h, 1.0)
+        if scale < 1.0:
+            rgb = cv2.resize(rgb, (max(1, int(w * scale)), max(1, int(h * scale))),
+                             interpolation=cv2.INTER_AREA)
+        qimg = QImage(rgb.data, rgb.shape[1], rgb.shape[0],
+                      rgb.shape[1] * 3, QImage.Format.Format_RGB888).copy()
+        return QPixmap.fromImage(qimg)
+
+    @staticmethod
+    def _og_short_display_name(path, limit: int = 32) -> str:
+        """Bounded filename for captions so a long name cannot widen the panel."""
+        name = os.path.basename(path) if path else "selected image"
+        if len(name) <= limit:
+            return name
+        return name[:limit - 3] + "..."
+
+    def _og_refresh_image_previews(self):
+        """Repaint the overlay, transform PNG and background previews."""
+        def _show(label, caption, img, path, empty_text):
+            if img is None:
+                label.clear()
+                caption.setText(empty_text)
+                return
+            label.setPixmap(self._og_scaled_pixmap(img))
+            size = f"{img.shape[1]}x{img.shape[0]}"
+            caption.setText(f"{self._og_short_display_name(path)} ({size})")
+
+        _show(self.overlay_preview_label, self.overlay_caption,
+              self._load_image_slot("face_overlay", "overlay_img"),
+              self.overlay_path, "No overlay image selected")
+        _show(self.transform_preview_label, self.transform_caption,
+              self._load_image_slot("transform_png", "transform_img"),
+              self.transform_path, "No transform image selected")
 
     def _add_tab(self, widget, icon_name, label):
         idx = self.tabs.addTab(widget, QIcon(), label)
@@ -1260,6 +1861,10 @@ class AyecamQt(QMainWindow):
         return idx
 
     def _build_ui(self):
+        mode = str(self.settings.get("ui_mode", "New"))
+        if mode.lower() == "classic":
+            self._og_build_ui()
+            return
         central = QWidget()
         self.setCentralWidget(central)
         layout = QHBoxLayout(central)
@@ -1304,7 +1909,7 @@ class AyecamQt(QMainWindow):
     def _apply_ui_mode(self):
         mode = str(self.settings.get("ui_mode", "New"))
         classic = mode.lower() == "classic"
-        if hasattr(self, "_main_layout"):
+        if getattr(self, "_main_layout", None) is not None:
             # Classic uses the older roomier spacing; New keeps it tight.
             if classic:
                 self._main_layout.setContentsMargins(6, 6, 6, 6)
@@ -1314,16 +1919,9 @@ class AyecamQt(QMainWindow):
                 self._main_layout.setSpacing(2)
         if hasattr(self, "tabs"):
             if classic:
-                # Classic mode restores the OG tab feel from my friend's build:
-                # bigger pill tabs and roomier controls. The tab row can scroll
-                # if it gets crowded (that's the old behavior).
-                self.tabs.setMinimumWidth(340)
-                self.tabs.setMaximumWidth(420)
-                self.tabs.setUsesScrollButtons(True)
-                self.tabs.tabBar().setExpanding(False)
-                self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
-                self.tabs.tabBar().setUsesScrollButtons(True)
-                self._apply_classic_tab_style()
+                # Classic is the literal OG UI, so the OG builder's tab sizes
+                # and scroll behavior stay as they were.
+                return
             else:
                 self.tabs.setMinimumWidth(360)
                 self.tabs.setMaximumWidth(430)
@@ -1334,28 +1932,6 @@ class AyecamQt(QMainWindow):
                 # Compact tabs so all 7 fit without the awkward scroll arrows.
                 self.tabs.tabBar().setStyleSheet(
                     "QTabBar::tab { min-width: 0px; min-height: 20px; padding: 2px 4px; margin-right: 1px; border-radius: 9px; font-size: 9px; }")
-
-    def _apply_classic_tab_style(self):
-        """Use the OG tab look when Classic UI mode is selected."""
-        if not hasattr(self, "tabs"):
-            return
-        name = str(self.settings.get("theme", "Monochrome"))
-        if name in ("Monochrome", "Christmas Dark"):
-            self.tabs.tabBar().setStyleSheet(
-                "QTabBar::tab { background: #1a1a1a; color: #e0e0e0; min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border: none; border-radius: 15px; }"
-                "QTabBar::tab:hover { background: #2a2a2a; }"
-                "QTabBar::tab:selected { background: #ffffff; color: #111114; }")
-        elif name == "Blue":
-            self.tabs.tabBar().setStyleSheet(
-                "QTabBar::tab { background: #18263a; color: #e6f0ff; min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border: none; border-radius: 15px; }"
-                "QTabBar::tab:hover { background: #223754; }"
-                "QTabBar::tab:selected { background: #4da3ff; color: #07111f; }")
-        else:
-            # Noctalia / default
-            self.tabs.tabBar().setStyleSheet(
-                "QTabBar::tab { background: #2a2a3e; color: #e0e0ff; min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border: none; border-radius: 15px; }"
-                "QTabBar::tab:hover { background: #3a3a4e; }"
-                "QTabBar::tab:selected { background: #e0e0ff; color: #111114; }")
 
     # ---- tab 0: Effects / Studio ----
     def _build_effects_tab(self):
@@ -1389,24 +1965,29 @@ class AyecamQt(QMainWindow):
         cam_row.addWidget(self.cam_combo, 1)
         self.cam_combo.currentIndexChanged.connect(self._on_camera_changed)
         self.refresh_cam_btn = QPushButton("Refresh")
+        self.refresh_cam_btn.setToolTip("Rescan cameras. Unplug and replug if it is being stubborn.")
         self.refresh_cam_btn.clicked.connect(self._refresh_cameras)
         cam_row.addWidget(self.refresh_cam_btn)
         cam_lay.addLayout(cam_row)
         row2 = QHBoxLayout()
         self.start_btn = QPushButton("Start")
+        self.start_btn.setToolTip("Starts the camera. If this does nothing, the camera box is the first suspect.")
         self.start_btn.clicked.connect(self._start)
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setEnabled(False)
+        self.stop_btn.setToolTip("Stops the camera. Also stops sounds, because leftover noise is rude.")
         self.stop_btn.clicked.connect(self._stop)
         row2.addWidget(self.start_btn)
         row2.addWidget(self.stop_btn)
         cam_lay.addLayout(row2)
         row3 = QHBoxLayout()
         self.shot_btn = QPushButton("Screenshot")
+        self.shot_btn.setToolTip("Saves the current preview into screenshots/. Ctrl+S works too.")
         self.shot_btn.clicked.connect(self._save_screenshot)
         self.open_shots_btn = QPushButton("Shots")
         self.open_shots_btn.clicked.connect(self._open_screenshots_folder)
         self.flip_preview_btn = QPushButton("Flip: OFF")
+        self.flip_preview_btn.setToolTip("Mirrors the preview only. Your virtual camera stays normal.")
         self.flip_preview_btn.setCheckable(True)
         self.flip_preview_btn.blockSignals(True)
         self.flip_preview_btn.setChecked(self._preview_mirrored)
@@ -1595,6 +2176,7 @@ class AyecamQt(QMainWindow):
         bg_side = QVBoxLayout()
         bg_side.setSpacing(2)
         bg_btn = QPushButton("Recapture BG")
+        bg_btn.setToolTip("step out of frame first pls")
         bg_btn.clicked.connect(self._request_bg_capture)
         bg_side.addWidget(bg_btn)
         self.bg_status_label = QLabel("Not captured")
@@ -1702,7 +2284,7 @@ class AyecamQt(QMainWindow):
             self.bindings_data = data
             self._log("Bindings saved to gestures.json")
         except Exception as exc:
-            QMessageBox.warning(self, "Save failed", str(exc))
+            self._warn_popup("Save failed", str(exc))
 
     def _reset_bindings(self):
         for g in self.gesture_list:
@@ -1734,7 +2316,8 @@ class AyecamQt(QMainWindow):
         add_btn = QPushButton("Add Sound...")
         add_btn.clicked.connect(self._add_sound_dialog)
         t.addWidget(add_btn)
-        stop_btn = QPushButton("Stop All Sounds")
+        stop_btn = QPushButton("Stop All Sounds (shhh)")
+        stop_btn.setToolTip("Kills every playing sound. Useful when everything talks at once.")
         stop_btn.clicked.connect(_stop_all_sounds)
         t.addWidget(stop_btn)
         self._rebuild_soundboard()
@@ -1950,7 +2533,19 @@ class AyecamQt(QMainWindow):
     def _on_ui_mode_changed(self, name):
         self.settings["ui_mode"] = name
         self._save_settings()
-        self._apply_ui_mode()
+        # Classic is a literal rebuild from the OG UI code, so we need a fresh
+        # widget tree when switching modes. Taking the central widget out and
+        # rebuilding is easier than trying to mutate every row in place.
+        old = self.takeCentralWidget()
+        if old is not None:
+            old.deleteLater()
+        self._toggle_buttons = {}
+        self._gesture_status_items = {}
+        self._build_ui()
+        self._apply_theme(str(self.settings.get("theme", "Monochrome")))
+        self._sync_controls_from_settings()
+        self._refresh_image_previews()
+        self._refresh_background_preview(self.state.get("background"))
         self._log(f"UI mode switched to {name}")
 
     def _on_resolution_changed(self, _idx):
@@ -2012,13 +2607,16 @@ class AyecamQt(QMainWindow):
         name_row.addWidget(QLabel("Preset name:"))
         self.preset_name_edit = QLineEdit()
         self.preset_name_edit.setPlaceholderText("e.g. Stream Setup")
+        self.preset_name_edit.setToolTip("Give this setup a name. Blank names get a timestamp, because naming is hard.")
         name_row.addWidget(self.preset_name_edit, 1)
         t.addLayout(name_row)
 
         btn_row = QHBoxLayout()
         save_btn = QPushButton("Save Preset")
+        save_btn.setToolTip("Saves settings, bindings, sounds and effect sounds to presets.json.")
         save_btn.clicked.connect(self._save_preset)
         load_btn = QPushButton("Load")
+        load_btn.setToolTip("Loads the selected preset. Stop the camera first, it gets grumpy otherwise.")
         load_btn.clicked.connect(self._load_preset)
         delete_btn = QPushButton("Delete")
         delete_btn.clicked.connect(self._delete_preset)
@@ -2069,7 +2667,7 @@ class AyecamQt(QMainWindow):
                     os.remove(tmp)
             except Exception:
                 pass
-            QMessageBox.warning(self, "Preset save failed", str(exc))
+            self._warn_popup("Preset save failed", str(exc))
             return False
 
     def _refresh_preset_list(self, select=None):
@@ -2121,12 +2719,7 @@ class AyecamQt(QMainWindow):
             name = time.strftime("Preset %Y-%m-%d %H-%M-%S")
         presets = self._read_presets()
         if name in presets:
-            answer = QMessageBox.question(
-                self, "Overwrite preset?",
-                f"Preset '{name}' already exists. Overwrite it?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes:
+            if not self._ask_popup("Overwrite preset?", f"Preset '{name}' already exists. Overwrite it?"):
                 return
         presets[name] = self._collect_preset_payload()
         if self._write_presets(presets):
@@ -2137,45 +2730,35 @@ class AyecamQt(QMainWindow):
     def _delete_preset(self):
         name = self._selected_preset_name()
         if not name:
-            QMessageBox.information(self, "No preset selected",
-                                    "Pick a preset from the list first.")
+            self._info_popup("No preset selected", "Pick a preset from the list first.")
             return
         presets = self._read_presets()
         if name not in presets:
-            QMessageBox.warning(self, "Preset not found", f"No preset named '{name}'.")
+            self._warn_popup("Preset not found", f"No preset named '{name}'.")
+            self._refresh_presets_list()
             return
-        answer = QMessageBox.question(
-            self, "Delete preset?", f"Delete preset '{name}'?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        if not self._ask_popup("Delete preset?", f"Delete preset '{name}'?"):
             return
         del presets[name]
         if self._write_presets(presets):
-            self._refresh_preset_list()
+            self._refresh_presets_list()
             self._log(f"Preset deleted: {name}")
 
     def _load_preset(self):
         if self._running:
-            QMessageBox.information(self, "Stop camera first",
-                                    "Stop the camera before loading a preset.")
+            self._info_popup("Stop camera first", "Stop the camera before loading a preset. (safety thing)")
             return
         name = self._selected_preset_name()
         if not name:
-            QMessageBox.information(self, "No preset selected",
-                                    "Pick a preset from the list first.")
+            self._info_popup("No preset selected", "Pick a preset from the list first.")
             return
         presets = self._read_presets()
         payload = presets.get(name)
         if not isinstance(payload, dict):
-            QMessageBox.warning(self, "Preset not found", f"No preset named '{name}'.")
+            self._warn_popup("Preset not found", f"No preset named '{name}'.")
+            self._refresh_presets_list()
             return
-        answer = QMessageBox.question(
-            self, "Load preset?",
-            f"Load '{name}'? This replaces the current settings, bindings and sounds.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        if not self._ask_popup("Load preset?", f"Load '{name}'? This replaces the current settings, bindings and sounds."):
             return
         self._apply_preset_payload(payload)
         self.preset_name_edit.setText(name)
@@ -2278,7 +2861,7 @@ class AyecamQt(QMainWindow):
             self._rebuild_effect_sound_rows()
             self._sync_controls_from_settings()
         except Exception as exc:
-            QMessageBox.warning(self, "Preset load failed", str(exc))
+            self._warn_popup("Preset load failed", str(exc))
             self._log(f"Preset load failed: {exc}")
 
     def _sync_controls_from_settings(self):
@@ -2294,6 +2877,7 @@ class AyecamQt(QMainWindow):
 
         set_value(getattr(self, "theme_combo", None),
                   str(self.settings.get("theme", "Monochrome")), "setCurrentText")
+        # UI mode combo is easy to miss here, but I left it alone for now.
         wh = (int(self.settings.get("width", 640)),
               int(self.settings.get("height", 480)))
         res_combo = getattr(self, "res_combo", None)
@@ -2400,7 +2984,7 @@ class AyecamQt(QMainWindow):
             self._refresh_effects_list()
             self._log(f"Imported {os.path.basename(path)}")
         except Exception as exc:
-            QMessageBox.warning(self, "Import failed", str(exc))
+            self._warn_popup("Import failed", str(exc))
 
     def _toggle_effect(self, effect_name: str):
         """Toggle an effect on/off (button text syncs via the poll timer)."""
@@ -2468,7 +3052,10 @@ class AyecamQt(QMainWindow):
         return name[:limit - 3] + "..."
 
     def _refresh_image_previews(self):
-        """Repaint the overlay, transform PNG and background previews."""
+        """Repaint previews using the widget sizes for the active UI mode."""
+        if str(self.settings.get("ui_mode", "New")).lower() == "classic":
+            self._og_refresh_image_previews()
+            return
         def _show(label, caption, img, path, empty_text):
             if img is None:
                 label.clear()
@@ -2753,13 +3340,16 @@ class AyecamQt(QMainWindow):
         caption = getattr(self, "background_caption", None)
         if label is None:
             return
+        scaled = (self._og_scaled_pixmap(img)
+                  if str(self.settings.get("ui_mode", "New")).lower() == "classic"
+                  else self._scaled_pixmap(img))
         if img is None:
             label.clear()
             if caption is not None:
                 caption.setText("No background")
             label.setToolTip("No background captured")
             return
-        label.setPixmap(self._scaled_pixmap(img))
+        label.setPixmap(scaled)
         text = f"BG {img.shape[1]}x{img.shape[0]}"
         if caption is not None:
             caption.setText(text)
@@ -2767,11 +3357,7 @@ class AyecamQt(QMainWindow):
 
     def _request_bg_capture(self):
         if self.state["background"] is not None:
-            answer = QMessageBox.question(
-                self, "Recapture?", "Overwrite existing background?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes:
+            if not self._ask_popup("Recapture?", "Overwrite existing background? (the old one will be gone gone)"):
                 return
         self.state["bg_state"] = "countdown"
         self.state["bg_phase_start"] = time.monotonic()
