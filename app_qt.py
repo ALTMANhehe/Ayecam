@@ -1067,6 +1067,7 @@ class AyecamQt(QMainWindow):
         self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
 
         self._build_ui()
+        self._build_status_mode_switch()
         self._restore_window_geometry()
         self._setup_shortcuts()
         self.log_signal.connect(self._append_log_ui)
@@ -1093,6 +1094,27 @@ class AyecamQt(QMainWindow):
             self._log("No camera found right now. You can still open the app and press Refresh later.")
         self.start_http_api()
         self._apply_ui_mode()
+
+    def _build_status_mode_switch(self):
+        """Permanent UI switch so Classic is not a one-way trip."""
+        bar = self.statusBar()
+        bar.addPermanentWidget(QLabel("UI:"))
+        combo = QComboBox()
+        combo.addItems(["New", "Classic"])
+        combo.setCurrentText(str(self.settings.get("ui_mode", "New")))
+        combo.setFixedWidth(88)
+        combo.setToolTip("Switch UI mode. Yes, Classic has a way back now.")
+        combo.currentTextChanged.connect(self._on_ui_mode_changed)
+        self.ui_mode_status_combo = combo
+        bar.addPermanentWidget(combo)
+
+    def _sync_status_mode_switch(self, name):
+        combo = getattr(self, "ui_mode_status_combo", None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        combo.setCurrentText(name)
+        combo.blockSignals(False)
 
     # ------------------------------------------------------------------ utils
 
@@ -1584,10 +1606,15 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
-        self.gesture_table = QTableWidget(0, 5)
+        self.gesture_table = QTableWidget(0, 4)
         self.gesture_table.setHorizontalHeaderLabels(
             ["Gesture", "Mode", "Effect", "Active"])
-        self.gesture_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        hdr = self.gesture_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.gesture_table.setMinimumWidth(320)
         self.gesture_table.verticalHeader().setVisible(False)
         self.gesture_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         t.addWidget(self.gesture_table, 1)
@@ -2196,10 +2223,17 @@ class AyecamQt(QMainWindow):
         log_lay = QVBoxLayout(log_box)
         log_lay.setContentsMargins(4, 4, 4, 4)
         log_lay.setSpacing(2)
+        log_head = QHBoxLayout()
+        log_head.addWidget(QLabel("Status"))
+        clear_status_btn = QPushButton("Clear")
+        clear_status_btn.setToolTip("Wipe the status log. The camera keeps running.")
+        log_head.addWidget(clear_status_btn)
+        log_lay.addLayout(log_head)
         self.status_text = QTextEdit()
         self.status_text.setReadOnly(True)
         self.status_text.setMinimumHeight(30)
         self.status_text.setMaximumHeight(44)
+        clear_status_btn.clicked.connect(self.status_text.clear)
         log_lay.addWidget(self.status_text, 1)
         bottom.addWidget(log_box, 1)
         t.addLayout(bottom, 0)
@@ -2210,10 +2244,15 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
-        self.gesture_table = QTableWidget(0, 5)
+        self.gesture_table = QTableWidget(0, 4)
         self.gesture_table.setHorizontalHeaderLabels(
             ["Gesture", "Mode", "Effect", "Active"])
-        self.gesture_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        hdr = self.gesture_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.gesture_table.setMinimumWidth(320)
         self.gesture_table.verticalHeader().setVisible(False)
         self.gesture_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         t.addWidget(self.gesture_table, 1)
@@ -2239,11 +2278,16 @@ class AyecamQt(QMainWindow):
             row = table.rowCount()
             table.insertRow(row)
             binding = self.bindings.get(g, {})
-            table.setItem(row, 0, QTableWidgetItem(g))
+            name_item = QTableWidgetItem(g)
+            name_item.setToolTip(g)
+            name_item.setTextAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            table.setItem(row, 0, name_item)
 
             mode_cb = QComboBox()
             mode_cb.addItems(TRIGGER_MODES)
             mode_cb.setCurrentText(binding.get("mode", "hold"))
+            mode_cb.setToolTip(f"Trigger mode for {g}")
             mode_cb.currentTextChanged.connect(
                 lambda txt, gg=g: self._set_binding(gg, mode=txt))
             table.setCellWidget(row, 1, mode_cb)
@@ -2251,6 +2295,7 @@ class AyecamQt(QMainWindow):
             effect_cb = QComboBox()
             effect_cb.addItems(effect_values)
             effect_cb.setCurrentText(binding.get("efffect", "(None)"))
+            effect_cb.setToolTip(f"Effect for {g}")
             effect_cb.currentTextChanged.connect(
                 lambda txt, gg=g: self._set_binding(gg, effect=txt))
             table.setCellWidget(row, 2, effect_cb)
@@ -2382,7 +2427,9 @@ class AyecamQt(QMainWindow):
         for eff_name in self.effect_names:
             row = table.rowCount()
             table.insertRow(row)
-            table.setItem(row, 0, QTableWidgetItem(eff_name))
+            effect_item = QTableWidgetItem(eff_name)
+            effect_item.setToolTip(eff_name)
+            table.setItem(row, 0, effect_item)
             sound_cb = QComboBox()
             sound_cb.addItems(sound_values)
             current = self.effect_sounds.get(eff_name, None)
@@ -2533,6 +2580,7 @@ class AyecamQt(QMainWindow):
     def _on_ui_mode_changed(self, name):
         self.settings["ui_mode"] = name
         self._save_settings()
+        self._sync_status_mode_switch(name)
         # Classic is a literal rebuild from the OG UI code, so we need a fresh
         # widget tree when switching modes. Taking the central widget out and
         # rebuilding is easier than trying to mutate every row in place.
@@ -2626,6 +2674,18 @@ class AyecamQt(QMainWindow):
             btn_row.addWidget(btn)
         t.addLayout(btn_row)
 
+        io_row = QHBoxLayout()
+        import_btn = QPushButton("Import")
+        import_btn.setToolTip("Bring presets in from a JSON file.")
+        import_btn.clicked.connect(self._import_presets)
+        export_btn = QPushButton("Export")
+        export_btn.setToolTip("Copy all presets out to a JSON file.")
+        export_btn.clicked.connect(self._export_presets)
+        io_row.addWidget(import_btn)
+        io_row.addWidget(export_btn)
+        io_row.addStretch(1)
+        t.addLayout(io_row)
+
         t.addWidget(QLabel("Saved presets:"))
         self.preset_list = QListWidget()
         self.preset_list.itemDoubleClicked.connect(lambda *_: self._load_preset())
@@ -2669,6 +2729,60 @@ class AyecamQt(QMainWindow):
                 pass
             self._warn_popup("Preset save failed", str(exc))
             return False
+
+    def _import_presets(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import presets", str(Path.home()),
+            "Preset JSON (*.json);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict) and isinstance(raw.get("presets"), dict):
+                incoming = raw["presets"]
+            elif isinstance(raw, dict):
+                incoming = {Path(path).stem: raw}
+            else:
+                incoming = {}
+            if not incoming:
+                self._info_popup("Nothing to import", "That file had no presets I could find.")
+                return
+            presets = self._read_presets()
+            clashes = [name for name in incoming if name in presets]
+            if clashes and not self._ask_popup(
+                    "Import presets?",
+                    f"This will overwrite {len(clashes)} existing preset(s). Continue?"):
+                return
+            presets.update(incoming)
+            if self._write_presets(presets):
+                first = next(iter(incoming))
+                self._refresh_preset_list(select=first)
+                self._log(f"Imported {len(incoming)} preset(s) from {os.path.basename(path)}")
+        except Exception as exc:
+            self._warn_popup("Import failed", str(exc))
+            self._log(f"Preset import failed: {exc}")
+
+    def _export_presets(self):
+        presets = self._read_presets()
+        if not presets:
+            self._info_popup("No presets", "Save a preset first, then export them.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export presets", "presets-export.json",
+            "Preset JSON (*.json);;All files (*)")
+        if not path:
+            return
+        path = str(path)
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "presets": presets}, f, indent=2)
+            self._log(f"Exported {len(presets)} preset(s) to {os.path.basename(path)}")
+        except Exception as exc:
+            self._warn_popup("Export failed", str(exc))
+            self._log(f"Preset export failed: {exc}")
 
     def _refresh_preset_list(self, select=None):
         presets = self._read_presets()

@@ -54,7 +54,9 @@ Open **Settings** to change:
   - **New:** compact layout with short top tabs that fit without the left/right scroll arrows
   - **Classic:** a literal rebuild of the OG UI from the original `app_qt.py`, with scrollable tabs and big previews
 
-Both choices are saved in `settings.json`.
+Both choices are saved in `settings.json`. The bottom status bar also has a UI switch, so Classic is not a one-way trip.
+
+Gesture names get their full column width and tooltips, so they do not turn into "..." in either mode. Presets can be imported from or exported to a JSON file with the buttons in the Presets tab. The New UI also has a Clear button beside the status log.
 
 ## Wizard idea (not built yet)
 
