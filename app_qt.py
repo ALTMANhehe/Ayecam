@@ -55,9 +55,9 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
     QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
-    QHeaderView, QSizePolicy,
+    QHeaderView, QSizePolicy, QFontComboBox,
 )
-from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette
+from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette, QFont
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -232,6 +232,16 @@ def _load_settings() -> dict:
         "transform_fade_seconds": 0.45,      # Transform PNG's own fade (s)
         "transform_size_percent": 100,       # Transform PNG size multiplier %
         "transform_anchor_mode": "auto",     # "auto" | "bottom" | "middle"
+        # Text overlay (topmost, draggable) — saved to settings.json.
+        "text_overlay_text": "",             # text string
+        "text_overlay_size": 32,             # font size px
+        "text_overlay_color": [255, 255, 255],   # RGB
+        "text_overlay_font": "",             # font family ("" = PIL default)
+        "text_overlay_bold": False,
+        "text_overlay_italic": False,
+        "text_overlay_shadow": False,
+        "text_overlay_pos_x": 0,             # frame-pixel offset from top-left
+        "text_overlay_pos_y": 0,
     }
     try:
         if os.path.exists(SETTINGS_FILE):
@@ -605,6 +615,8 @@ class AyecamWorker(QObject):
                 return 0
             if name in ("face_overlay", "full_overlay", "transform_png"):
                 return 2
+            if name == "text_overlay":
+                return 3  # drawn last, on top of everything
             return 1
 
         loader = st["loader"]
@@ -804,6 +816,7 @@ class AyecamQt(QMainWindow):
         "face_overlay": "Face Overlay",
         "full_overlay": "Full Overlay",
         "transform_png": "Transform PNG",
+        "text_overlay": "Text Overlay",
     }
 
     def __init__(self):
@@ -859,6 +872,47 @@ class AyecamQt(QMainWindow):
                 except (TypeError, ValueError):
                     pass
 
+        # Apply saved Text Overlay settings.
+        self.text_overlay_color = (255, 255, 255)
+        _txt_eff = self.loader.instances.get("text_overlay")
+        if _txt_eff is not None:
+            try:
+                _txt_eff.set_text(str(self.settings.get("text_overlay_text", "")))
+            except (TypeError, ValueError):
+                pass
+            try:
+                _txt_eff.set_font_size(int(self.settings.get("text_overlay_size", 32)))
+            except (TypeError, ValueError):
+                pass
+            try:
+                _c = self.settings.get("text_overlay_color", [255, 255, 255])
+                _txt_eff.set_color(int(_c[0]), int(_c[1]), int(_c[2]))
+                self.text_overlay_color = (int(_c[0]), int(_c[1]), int(_c[2]))
+            except (TypeError, ValueError, IndexError):
+                self.text_overlay_color = (255, 255, 255)
+            try:
+                _txt_eff.set_font_family(str(self.settings.get("text_overlay_font", "")))
+            except (TypeError, ValueError):
+                pass
+            try:
+                _txt_eff.set_bold(bool(self.settings.get("text_overlay_bold", False)))
+            except (TypeError, ValueError):
+                pass
+            try:
+                _txt_eff.set_italic(bool(self.settings.get("text_overlay_italic", False)))
+            except (TypeError, ValueError):
+                pass
+            try:
+                _txt_eff.set_shadow(bool(self.settings.get("text_overlay_shadow", False)))
+            except (TypeError, ValueError):
+                pass
+            try:
+                _txt_eff.set_position(
+                    int(self.settings.get("text_overlay_pos_x", 0)),
+                    int(self.settings.get("text_overlay_pos_y", 0)))
+            except (TypeError, ValueError):
+                pass
+
         # --- sounds ---
         self.sounds = {}
         self.effect_sounds = {}
@@ -913,9 +967,10 @@ class AyecamQt(QMainWindow):
         self._sound_procs = []
         self.overlay_path = None
         self.transform_path = None
-        # Drag-to-reposition state for the Transform PNG on the live preview.
-        self._dragging_tx = False
-        self._drag_start_label_pos = None  # QPoint, where drag started (label coords)
+        # Drag-to-reposition state for an effect on the live preview.
+        # Supports Transform PNG (manual_offset) and Text Overlay (position).
+        self._dragging_effect = None   # effect name being dragged, or None
+        self._drag_start_label_pos = None  # QPointF, where drag started (label coords)
         self._drag_offset_start = (0.0, 0.0)  # (x, y) offset at drag start
         self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
 
@@ -1113,7 +1168,7 @@ class AyecamQt(QMainWindow):
         qx = QFrame()
         qx_lay = QVBoxLayout(qx)
         qx_lay.addWidget(QLabel("Quick Toggles"))
-        for name in ("goku_teleport", "face_pixelate", "glitch"):
+        for name in ("goku_teleport", "face_pixelate", "glitch", "text_overlay"):
             row = QHBoxLayout()
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
@@ -1274,6 +1329,115 @@ class AyecamQt(QMainWindow):
         tx_lay.addLayout(tx_fade_row)
         t.addWidget(tx)
 
+        # ------------------------------------------------------------------ Text Overlay panel
+        txt = QFrame()
+        txt_lay = QVBoxLayout(txt)
+        txt_lay.addWidget(QLabel("Text Overlay"))
+        _txt_btn = QPushButton(f"{self.TOGGLE_LABELS['text_overlay']}: OFF")
+        _txt_btn.clicked.connect(
+            lambda _c=False: self._toggle_effect("text_overlay"))
+        txt_lay.addWidget(_txt_btn)
+        self._toggle_buttons["text_overlay"] = _txt_btn
+        txt_lay.addWidget(QLabel("Enter text (appears over everything):"))
+        self.text_overlay_edit = QLineEdit()
+        self.text_overlay_edit.setPlaceholderText("Your text here...")
+        self.text_overlay_edit.setText(str(
+            self.settings.get("text_overlay_text", "")))
+        self.text_overlay_edit.textChanged.connect(self._on_text_overlay_text_changed)
+        txt_lay.addWidget(self.text_overlay_edit)
+
+        # Font size.
+        size_row = QHBoxLayout()
+        size_row.addWidget(QLabel("Size (px):"))
+        self.text_overlay_size_spin = QSpinBox()
+        self.text_overlay_size_spin.setRange(4, 512)
+        self.text_overlay_size_spin.setSingleStep(1)
+        self.text_overlay_size_spin.setValue(int(
+            self.settings.get("text_overlay_size", 32)))
+        self.text_overlay_size_spin.setFixedWidth(90)
+        size_row.addWidget(self.text_overlay_size_spin)
+        size_row.addStretch(1)
+        txt_lay.addLayout(size_row)
+        self.text_overlay_size_spin.valueChanged.connect(
+            self._on_text_overlay_size_changed)
+
+        # Text color.
+        color_row = QHBoxLayout()
+        color_row.addWidget(QLabel("Color:"))
+        self.text_overlay_color_btn = QPushButton()
+        self.text_overlay_color_btn.setFixedSize(28, 24)
+        _c = self.settings.get("text_overlay_color", [255, 255, 255])
+        self.text_overlay_color = tuple(int(v) for v in _c)
+        self.text_overlay_color_btn.setStyleSheet(
+            f"background-color: rgb({self.text_overlay_color[0]},"
+            f"{self.text_overlay_color[1]},{self.text_overlay_color[2]});")
+        color_row.addWidget(self.text_overlay_color_btn)
+        color_row.addWidget(QLabel("click to pick"))
+        color_row.addStretch(1)
+        txt_lay.addLayout(color_row)
+        self.text_overlay_color_btn.clicked.connect(
+            self._on_text_overlay_color_picked)
+
+        # Font family + bold/italic/shadow.
+        font_row = QHBoxLayout()
+        font_row.addWidget(QLabel("Font:"))
+        self.text_overlay_font_combo = QFontComboBox()
+        self.text_overlay_font_combo.setCurrentFont(QFont(""))
+        self.text_overlay_font_combo.setCurrentText(str(
+            self.settings.get("text_overlay_font", "")))
+        self.text_overlay_font_combo.currentTextChanged.connect(
+            self._on_text_overlay_font_changed)
+        font_row.addWidget(self.text_overlay_font_combo, 1)
+        self.text_overlay_bold_cb = QCheckBox("Bold")
+        self.text_overlay_bold_cb.setChecked(bool(
+            self.settings.get("text_overlay_bold", False)))
+        self.text_overlay_bold_cb.stateChanged.connect(
+            self._on_text_overlay_bold_changed)
+        font_row.addWidget(self.text_overlay_bold_cb)
+        self.text_overlay_italic_cb = QCheckBox("Italic")
+        self.text_overlay_italic_cb.setChecked(bool(
+            self.settings.get("text_overlay_italic", False)))
+        self.text_overlay_italic_cb.stateChanged.connect(
+            self._on_text_overlay_italic_changed)
+        font_row.addWidget(self.text_overlay_italic_cb)
+        self.text_overlay_shadow_cb = QCheckBox("Shadow")
+        self.text_overlay_shadow_cb.setChecked(bool(
+            self.settings.get("text_overlay_shadow", False)))
+        self.text_overlay_shadow_cb.stateChanged.connect(
+            self._on_text_overlay_shadow_changed)
+        font_row.addWidget(self.text_overlay_shadow_cb)
+        txt_lay.addLayout(font_row)
+
+        # Manual drag position: X/Y offset in frame pixels.
+        offset_row = QHBoxLayout()
+        offset_row.addWidget(QLabel("Position X:"))
+        self.text_overlay_offset_x_spin = QSpinBox()
+        self.text_overlay_offset_x_spin.setRange(-4096, 4096)
+        self.text_overlay_offset_x_spin.setSingleStep(10)
+        self.text_overlay_offset_x_spin.setValue(int(
+            self.settings.get("text_overlay_pos_x", 0)))
+        self.text_overlay_offset_x_spin.setFixedWidth(90)
+        offset_row.addWidget(self.text_overlay_offset_x_spin)
+        offset_row.addWidget(QLabel("Position Y:"))
+        self.text_overlay_offset_y_spin = QSpinBox()
+        self.text_overlay_offset_y_spin.setRange(-4096, 4096)
+        self.text_overlay_offset_y_spin.setSingleStep(10)
+        self.text_overlay_offset_y_spin.setValue(int(
+            self.settings.get("text_overlay_pos_y", 0)))
+        self.text_overlay_offset_y_spin.setFixedWidth(90)
+        offset_row.addWidget(self.text_overlay_offset_y_spin)
+        reset_txt_btn = QPushButton("Reset position")
+        reset_txt_btn.setFixedWidth(100)
+        reset_txt_btn.clicked.connect(self._on_text_overlay_offset_reset)
+        offset_row.addWidget(reset_txt_btn)
+        offset_row.addStretch(1)
+        txt_lay.addLayout(offset_row)
+        self.text_overlay_offset_x_spin.valueChanged.connect(
+            self._on_text_overlay_offset_changed)
+        self.text_overlay_offset_y_spin.valueChanged.connect(
+            self._on_text_overlay_offset_changed)
+
+        t.addWidget(txt)
         bg = QFrame()
         bg_lay = QVBoxLayout(bg)
         bg_lay.addWidget(QLabel("Background"))
@@ -1947,29 +2111,145 @@ class AyecamQt(QMainWindow):
                 eff._placement = None
         self._log("Transform PNG position reset to (0, 0)")
 
+    # ------------------------------------------------------------------ Text Overlay handlers
+
+    def _on_text_overlay_text_changed(self, text):
+        """Update the overlay text live (saved to settings)."""
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None:
+            eff.set_text(text)
+        self.settings["text_overlay_text"] = text
+        self._save_settings()
+        self._log(f"Text overlay text: {text!r}")
+
+    def _on_text_overlay_size_changed(self, value):
+        """Update the overlay font size live (saved to settings)."""
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None:
+            eff.set_font_size(int(value))
+        self.settings["text_overlay_size"] = int(value)
+        self._save_settings()
+
+    def _on_text_overlay_color_picked(self):
+        """Open a color picker for the overlay text color."""
+        eff = self.loader.instances.get("text_overlay")
+        initial = QColor(*self.text_overlay_color)
+        color = QColorDialog.getColor(initial, self, "Pick text color")
+        if not color.isValid():
+            return
+        self.text_overlay_color = (color.red(), color.green(), color.blue())
+        self.text_overlay_color_btn.setStyleSheet(
+            f"background-color: rgb({self.text_overlay_color[0]},"
+            f"{self.text_overlay_color[1]},{self.text_overlay_color[2]});")
+        if eff is not None:
+            eff.set_color(*self.text_overlay_color)
+        self.settings["text_overlay_color"] = list(self.text_overlay_color)
+        self._save_settings()
+
+    def _on_text_overlay_font_changed(self, family):
+        """Update the overlay font family live (saved to settings)."""
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None:
+            eff.set_font_family(family)
+        self.settings["text_overlay_font"] = family
+        self._save_settings()
+
+    def _on_text_overlay_bold_changed(self, state):
+        """Toggle bold on the overlay font (saved to settings)."""
+        bold = bool(state)
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None:
+            eff.set_bold(bold)
+        self.settings["text_overlay_bold"] = bold
+        self._save_settings()
+
+    def _on_text_overlay_italic_changed(self, state):
+        """Toggle italic on the overlay font (saved to settings)."""
+        italic = bool(state)
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None:
+            eff.set_italic(italic)
+        self.settings["text_overlay_italic"] = italic
+        self._save_settings()
+
+    def _on_text_overlay_shadow_changed(self, state):
+        """Toggle drop shadow on the overlay text (saved to settings)."""
+        shadow = bool(state)
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None:
+            eff.set_shadow(shadow)
+        self.settings["text_overlay_shadow"] = shadow
+        self._save_settings()
+
+    def _on_text_overlay_offset_changed(self, value):
+        """Apply a manual X/Y offset to the text overlay (live + saved)."""
+        eff = self.loader.instances.get("text_overlay")
+        if eff is None or not hasattr(eff, "set_position"):
+            return
+        x = int(self.text_overlay_offset_x_spin.value())
+        y = int(self.text_overlay_offset_y_spin.value())
+        eff.set_position(x, y)
+        self.settings["text_overlay_pos_x"] = x
+        self.settings["text_overlay_pos_y"] = y
+        self._save_settings()
+
+    def _on_text_overlay_offset_reset(self):
+        """Reset the text overlay position to (0, 0)."""
+        self.text_overlay_offset_x_spin.blockSignals(True)
+        self.text_overlay_offset_y_spin.blockSignals(True)
+        self.text_overlay_offset_x_spin.setValue(0)
+        self.text_overlay_offset_y_spin.setValue(0)
+        self.text_overlay_offset_x_spin.blockSignals(False)
+        self.text_overlay_offset_y_spin.blockSignals(False)
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None and hasattr(eff, "set_position"):
+            eff.set_position(0.0, 0.0)
+            self.settings["text_overlay_pos_x"] = 0
+            self.settings["text_overlay_pos_y"] = 0
+            self._save_settings()
+        self._log("Text overlay position reset to (0, 0)")
+
     # ------------------------------------------------------------------ drag to reposition Transform PNG on the live preview
     def eventFilter(self, obj, event):
-        """Lets you drag the Transform PNG on the camera preview to place it
-        wherever you want. The drag delta is mapped from scaled preview
-        pixels back to original frame pixels and stored as the manual
-        offset, so it applies to both the preview and the camera output.
+        """Lets you drag an effect (Transform PNG / Text Overlay) on the
+        camera preview to place it wherever you want. The drag delta is
+        mapped from scaled preview pixels back to original frame pixels and
+        stored as the effect's manual offset, so it applies to both the
+        preview and the camera output.
+
+        Which effect gets dragged is decided by whichever of them is active
+        (forced on): Text Overlay wins when both are active since it draws
+        on top.
         """
         if obj is self.preview_label:
             et = event.type()
             if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-                eff = self.loader.instances.get("transform_png")
+                # Decide which effect to drag: text overlay first (topmost),
+                # then transform png.
+                eff_name = None
+                if bool(self.forced_effects.get("text_overlay", False)):
+                    eff = self.loader.instances.get("text_overlay")
+                    eff_name = "text_overlay"
+                elif bool(self.forced_effects.get("transform_png", False)):
+                    eff = self.loader.instances.get("transform_png")
+                    eff_name = "transform_png"
+                else:
+                    eff = None
                 if eff is None:
                     return super().eventFilter(obj, event)
-                self._dragging_tx = True
+                self._dragging_effect = eff_name
                 self._drag_start_label_pos = event.position()
-                self._drag_offset_start = eff.manual_offset
+                self._drag_offset_start = (
+                    eff.pos_x if hasattr(eff, "pos_x") else eff.manual_offset[0],
+                    eff.pos_y if hasattr(eff, "pos_y") else eff.manual_offset[1],
+                )
                 self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
                 event.accept()
                 return True
-            elif et == QEvent.Type.MouseMove and self._dragging_tx:
-                eff = self.loader.instances.get("transform_png")
+            elif et == QEvent.Type.MouseMove and self._dragging_effect is not None:
+                eff = self.loader.instances.get(self._dragging_effect)
                 if eff is None:
-                    self._dragging_tx = False
+                    self._dragging_effect = None
                     self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
                     return super().eventFilter(obj, event)
                 cur = event.position()
@@ -1987,16 +2267,27 @@ class AyecamQt(QMainWindow):
                     dx_frame = dy_frame = 0.0
                 new_x = self._drag_offset_start[0] + dx_frame
                 new_y = self._drag_offset_start[1] + dy_frame
-                eff.set_manual_offset(new_x, new_y)
-                # Keep the X/Y spin boxes in sync (signals blocked so we don't recurse).
-                self.transform_offset_x_spin.blockSignals(True)
-                self.transform_offset_y_spin.blockSignals(True)
-                self.transform_offset_x_spin.setValue(int(new_x))
-                self.transform_offset_y_spin.setValue(int(new_y))
-                self.transform_offset_x_spin.blockSignals(False)
-                self.transform_offset_y_spin.blockSignals(False)
-                self.settings["transform_offset_x"] = int(new_x)
-                self.settings["transform_offset_y"] = int(new_y)
+                if hasattr(eff, "set_position"):
+                    eff.set_position(new_x, new_y)
+                    self.settings["text_overlay_pos_x"] = int(new_x)
+                    self.settings["text_overlay_pos_y"] = int(new_y)
+                    # Keep spin boxes in sync (signals blocked so we don't recurse).
+                    self.text_overlay_offset_x_spin.blockSignals(True)
+                    self.text_overlay_offset_y_spin.blockSignals(True)
+                    self.text_overlay_offset_x_spin.setValue(int(new_x))
+                    self.text_overlay_offset_y_spin.setValue(int(new_y))
+                    self.text_overlay_offset_x_spin.blockSignals(False)
+                    self.text_overlay_offset_y_spin.blockSignals(False)
+                else:
+                    eff.set_manual_offset(new_x, new_y)
+                    self.settings["transform_offset_x"] = int(new_x)
+                    self.settings["transform_offset_y"] = int(new_y)
+                    self.transform_offset_x_spin.blockSignals(True)
+                    self.transform_offset_y_spin.blockSignals(True)
+                    self.transform_offset_x_spin.setValue(int(new_x))
+                    self.transform_offset_y_spin.setValue(int(new_y))
+                    self.transform_offset_x_spin.blockSignals(False)
+                    self.transform_offset_y_spin.blockSignals(False)
                 self._save_settings()
                 # Force re-capture on the next active frame so the new offset shows.
                 if hasattr(eff, "_placement"):
@@ -2004,8 +2295,8 @@ class AyecamQt(QMainWindow):
                 event.accept()
                 return True
             elif et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
-                if self._dragging_tx:
-                    self._dragging_tx = False
+                if self._dragging_effect is not None:
+                    self._dragging_effect = None
                     self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
                     event.accept()
                     return True
