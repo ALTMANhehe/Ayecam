@@ -1,60 +1,28 @@
-"""Transform Into PNG effect for Ayecam (original implementation).
+"""Add PNG effect for Ayecam.
 
-Goku Teleport's vanish, but instead of disappearing into thin air you
-*transform into* a transparent PNG of your choice:
+Lets you add one or more transparent PNGs that are placed on your person
+silhouette (like the old Transform PNG effect), with per-PNG size, anchor,
+and manual position offset. Multiple PNGs can be active at the same time and
+repositioned independently on the preview.
 
-1. Capture a background (step out of frame, "Recapture Background").
-2. Pick a transparent PNG ("Pick Transform Image") — e.g. a character.
-   This image is stored separately from the shared overlay image used by
-   Face Overlay / Full Overlay ("Pick Overlay Image"); changing one never
-   changes the other.
-3. Toggle the effect on (button or gesture binding). Your live image
-   crossfades into the frozen captured background while the PNG fades /
-   pops in exactly where your person silhouette was at that moment, so
-   it looks like you turned into it. Toggling off plays the reverse:
-   the PNG shrinks away and you fade back in.
+Behavior (per PNG):
+- On activation, the PNG is placed relative to the person silhouette bounds.
+- Standing (silhouette touches no frame edge): fit whole PNG inside silhouette,
+  bottom-aligned.
+- Sitting/cropped (touches frame edge): match visible width and align to the
+  visible body part so cropping matches.
+- Manual anchor override (auto/bottom/middle) and manual X/Y offset are supported.
 
-Sizing rules (the silhouette is the bounding box of the person mask at
-the moment you toggle on). The fitted PNG is then multiplied by the
-``size_scale`` setting (1.0 = 100%, the default), growing/shrinking from
-the anchor point so a larger value expands the PNG up/outward from where
-you stand and a smaller one shrinks it in place:
-
-* Standing (you fit fully in frame and your silhouette touches no frame
-  edge, feet visible): the whole PNG is fitted *inside* the silhouette
-  box, keeping its aspect ratio, bottom-aligned — it stands where you
-  stood, feet on the floor line.
-* Sitting/cropped (your silhouette touches any frame edge, e.g. only
-  your upper body fits in frame): the PNG is scaled to your visible
-  *width* and aligned vertically with the part of your body that is
-  actually in frame, so it is cropped in the same proportion as you —
-  e.g. if your feet are cut off at the bottom, the PNG's head lines up
-  with yours and its lower body falls below the frame too, instead of
-  showing the PNG's middle band. It is never squashed into your
-  visible height.
-
-Auto picks bottom when your silhouette touches no frame edge and middle
-when it touches any frame edge (see ``effect_base.feet_in_frame``); the
-"Anchor" dropdown under the size slider can override it (Auto / Bottom /
-Middle).
-
-Fully transparent borders around the PNG are trimmed before fitting, so
-padding in your image file doesn't shrink the character. If no
-background has been captured yet, the PNG is simply composited over
-your live feed instead. If no PNG has been picked yet, toggling on just
-vanishes you into the background (like Goku Teleport without lines).
-
-Plugin contract (see effects/__init__.py):
-
-    class TransformPngEffect(Effect):
-        name = "transform_png"
-
-        def apply(self, frame, background, person_mask, active, dt,
-                  raw_frame=None) -> np.ndarray:
-            ...
+Plugin contract:
+    class AddPngEffect(Effect):
+        name = "add_png"
+        def apply(self, frame, background, person_mask, active, dt, raw_frame=None)
 """
 
 import os
+import threading
+import uuid
+
 import cv2
 import numpy as np
 
@@ -94,56 +62,183 @@ def _smoothstep(t: float) -> float:
     return t * t * (3.0 - 2.0 * t)
 
 
-class TransformPngEffect(Effect):
-    name = "transform_png"
+def _new_png_item(path=None, img=None):
+    return {
+        "id": uuid.uuid4().hex[:10],
+        "path": path,
+        "img": img,
+        "trimmed": _trim_transparent(img) if img is not None else None,
+        "trimmed_source": img,
+        "size_scale": 1.0,      # 1.0 = 100%
+        "anchor_mode": "auto",  # auto|bottom|middle|none
+        "manual_offset": (0.0, 0.0),
+        "placement": None,      # (tx, ty, tw, th) in frame coords
+        "alpha": 0.0,
+        "was_active": False,
+        "bg_snapshot": None,
+        "anchor_status": "Anchor: no person detected",
+        "_feet": None,
+    }
+
+
+class AddPngEffect(Effect):
+    name = "add_png"
 
     def __init__(self):
-        # Dedicated image slot — deliberately NOT named ``overlay_img`` so
-        # the shared overlay picker (Face Overlay / Full Overlay) can never
-        # overwrite the transform character, and vice versa.
-        self.transform_img = None
         self.fade_seconds = 0.45
-        self.size_scale = 1.0       # PNG size multiplier (1.0 = fit silhouette)
-        self.anchor_mode = "auto"   # "auto" | "bottom" | "middle"
-        self._feet = None           # last guess: "bottom" | "middle" | None
-        self.anchor_status = "Anchor: no person detected"
+        self._lock = threading.RLock()
+        self.pngs = []  # list of PNG item dicts
+        self.anchor_status = "Anchor: no person detected"  # summary / last
+        # Backward-compat single-image fields (used by older code paths; kept in sync with first item)
+        self.transform_img = None
+        self.size_scale = 1.0
+        self.anchor_mode = "auto"
+        self.manual_offset = (0.0, 0.0)
+        self._placement = None
+
+        # Do not auto-load default asset into multi-list (avoids surprise). Keep compat only.
         if os.path.exists(DEFAULT_IMAGE_PATH):
-            self.transform_img = cv2.imread(DEFAULT_IMAGE_PATH, cv2.IMREAD_UNCHANGED)
+            img = cv2.imread(DEFAULT_IMAGE_PATH, cv2.IMREAD_UNCHANGED)
+            if img is not None:
+                self.transform_img = img
 
-        self._trimmed = None          # transform_img with transparent padding cut
-        self._trimmed_source = None   # exact array the trim cache belongs to
+    # -------------------------------------------------------------- item mgmt
+    def _sync_compat_from_first(self):
+        with self._lock:
+            self._sync_compat_from_first_locked()
 
-        self._was_active = False
-        self._alpha = 0.0         # 0 = fully live, 1 = fully transformed
-        self._bg_snapshot = None  # frozen captured background
-        self._placement = None    # (tx, ty, tw, th) PNG rect, may overflow frame
-        self.manual_offset = (0.0, 0.0)  # (x, y) offset in frame pixels, applied on top of auto placement
+    def _sync_compat_from_first_locked(self):
+        item = self.pngs[0] if self.pngs else None
+        if item is None:
+            self.transform_img = None
+            self._placement = None
+            self.manual_offset = (0.0, 0.0)
+            self.size_scale = 1.0
+            self.anchor_mode = "auto"
+            return
+        self.transform_img = item.get("img")
+        self._placement = item.get("placement")
+        self.manual_offset = tuple(item.get("manual_offset", (0.0, 0.0)))
+        self.size_scale = float(item.get("size_scale", 1.0))
+        self.anchor_mode = str(item.get("anchor_mode", "auto"))
+
+    def add_png(self, path, img=None):
+        if img is None:
+            img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            return None
+        item = _new_png_item(path=path, img=img)
+        with self._lock:
+            self.pngs.append(item)
+            self._sync_compat_from_first_locked()
+        return item["id"]
+
+    def remove_png(self, item_id):
+        with self._lock:
+            before = len(self.pngs)
+            self.pngs = [p for p in self.pngs if p.get("id") != item_id]
+            if len(self.pngs) != before:
+                self._sync_compat_from_first_locked()
+                return True
+        return False
+
+    def get_png(self, item_id):
+        for p in self.pngs:
+            if p.get("id") == item_id:
+                return p
+        return None
+
+    def clear_pngs(self):
+        with self._lock:
+            self.pngs = []
+            self._sync_compat_from_first_locked()
+
+    def snapshot(self):
+        """Return a shallow copy of the PNG item list for safe cross-thread reads."""
+        with self._lock:
+            return list(self.pngs)
+
+    def set_manual_offset(self, x: float, y: float, item_id=None):
+        """Set manual offset for one PNG (or first for backward compat)."""
+        try:
+            off = (float(x), float(y))
+        except (TypeError, ValueError):
+            off = (0.0, 0.0)
+        with self._lock:
+            item = self.get_png(item_id) if item_id else (self.pngs[0] if self.pngs else None)
+            if item is None:
+                self.manual_offset = off
+                return
+            item["manual_offset"] = off
+            item["placement"] = None
+            self._sync_compat_from_first_locked()
+
+    def set_size_scale(self, scale, item_id=None):
+        with self._lock:
+            item = self.get_png(item_id) if item_id else (self.pngs[0] if self.pngs else None)
+            if item is None:
+                return
+            try:
+                item["size_scale"] = max(0.10, min(3.0, float(scale)))
+            except (TypeError, ValueError):
+                return
+            item["placement"] = None
+            self._sync_compat_from_first_locked()
+
+    def set_anchor_mode(self, mode, item_id=None):
+        mode = str(mode or "auto").lower()
+        if mode not in ("auto", "bottom", "middle", "none"):
+            mode = "auto"
+        with self._lock:
+            item = self.get_png(item_id) if item_id else (self.pngs[0] if self.pngs else None)
+            if item is None:
+                return
+            item["anchor_mode"] = mode
+            item["placement"] = None
+            self._sync_compat_from_first_locked()
+
+    def get_trimmed(self, item):
+        img = item.get("img")
+        if item.get("trimmed_source") is not img:
+            item["trimmed"] = _trim_transparent(img)
+            item["trimmed_source"] = img
+        return item.get("trimmed")
 
     # -------------------------------------------------------------- sizing
-
-    def _get_trimmed(self):
-        if self._trimmed_source is not self.transform_img:
-            self._trimmed = _trim_transparent(self.transform_img)
-            self._trimmed_source = self.transform_img
-        return self._trimmed
-
-    def _compute_placement(self, bounds, frame_shape, img_shape, alpha=None):
-        """Target rect (top-left + size) for the PNG. May extend off-frame.
-
-        Simple rule from the silhouette's bounding box:
-          * Standing — silhouette touches NO frame edge (your whole body,
-            including feet, fits in frame): fit the whole PNG inside the
-            silhouette, bottom-aligned on your feet.
-          * Sitting/cropped — silhouette touches ANY frame edge: match
-            your visible width and align the PNG with the body part that
-            is actually in frame (head-aligned when your feet are cut
-            off at the bottom, feet-aligned when your head is), so the
-            PNG is cropped the same way you are.
-        The manual Anchor override always wins over this rule.
-        """
+    def _compute_placement(self, item, bounds, frame_shape, img_shape, alpha=None):
+        """Target rect (top-left + size) for the PNG. May extend off-frame."""
         frame_h, frame_w = frame_shape[:2]
         img_h, img_w = img_shape[:2]
         if img_h <= 0 or img_w <= 0:
+            return None
+        mode = str(item.get("anchor_mode", "auto") or "auto").lower()
+        if mode not in ("auto", "bottom", "middle", "none"):
+            mode = "auto"
+
+        if mode == "none":
+            # Anchor disabled: fixed frame-centered placement, scaled by
+            # size_scale and shifted only by manual_offset. Never follows the
+            # detected person / silhouette bounds.
+            factor = 1.0
+            try:
+                factor = max(0.10, min(3.0, float(item.get("size_scale", 1.0))))
+            except (TypeError, ValueError):
+                pass
+            fit = min(frame_h / float(img_h), frame_w / float(img_w))
+            tw = img_w * fit * factor
+            th = img_h * fit * factor
+            center_x, center_y = frame_w / 2.0, frame_h / 2.0
+            tx, ty = center_x - tw / 2.0, center_y - th / 2.0
+            off = item.get("manual_offset", (0.0, 0.0))
+            try:
+                ox, oy = float(off[0]), float(off[1])
+            except Exception:
+                ox, oy = 0.0, 0.0
+            item["_anchor_point"] = (center_x, center_y)
+            item["anchor_status"] = "Anchor: off (free placement — drag to move/resize)"
+            return (tx + ox, ty + oy, tw, th)
+
+        if not bounds:
             return None
         x, y, bw, bh = bounds
         center_x = x + bw / 2.0
@@ -152,16 +247,10 @@ class TransformPngEffect(Effect):
         touches_left = x <= EDGE_TOLERANCE_PX
         touches_right = (x + bw) >= frame_w - EDGE_TOLERANCE_PX
         touches_frame = touches_top or touches_bottom or touches_left or touches_right
-
-        # Resolve the anchor: manual override wins; otherwise Auto =
-        # touching any frame edge means sitting, otherwise standing.
-        mode = str(getattr(self, "anchor_mode", "auto") or "auto").lower()
-        if mode not in ("auto", "bottom", "middle"):
-            mode = "auto"
         if mode in ("bottom", "middle"):
             anchor = mode
             source = "manual"
-            self._feet = mode
+            item["_feet"] = mode
         else:
             guess = feet_in_frame(alpha) if alpha is not None else None
             if guess is not None:
@@ -169,61 +258,41 @@ class TransformPngEffect(Effect):
             else:
                 anchor = "middle" if touches_frame else "bottom"
             source = "auto (sitting — touches frame)" if anchor == "middle" else "auto (standing — touches no frame edge)"
-            self._feet = anchor
+            item["_feet"] = anchor
 
-        # Where the size_scale multiplier grows/shrinks from. "center" =
-        # the placed PNG's own center; "top"/"bottom" pin resizing to the
-        # uncropped edge so resizing never shifts which body part shows.
         v_anchor = "center"
-
         if anchor == "middle":
-            # Cropped (sitting): scale to the visible width (never squashed
-            # into the visible height) and align the PNG with the part of
-            # your body that is actually in frame, so it is cropped the same
-            # way you are instead of showing its middle band:
-            #   * your feet cut off (touches bottom edge): PNG's head lines
-            #     up with your head, its lower body overflows below screen;
-            #   * your head cut off (touches top edge): PNG's feet line up
-            #     with yours, its head overflows above screen;
-            #   * cropped at both ends: PNG centered on your visible body.
             tw = float(bw)
             th = img_h * (tw / img_w)
             tx = center_x - tw / 2.0
             if touches_bottom and not touches_top:
-                ty = float(y)                 # head aligned, overflow below
+                ty = float(y)
                 v_anchor = "top"
                 align = "feet cropped — PNG head aligned with yours, body overflows below"
             elif touches_top and not touches_bottom:
-                ty = float(y + bh) - th       # feet aligned, overflow above
+                ty = float(y + bh) - th
                 v_anchor = "bottom"
                 align = "head cropped — PNG feet aligned with yours, head overflows above"
             else:
-                ty = (y + bh / 2.0) - th / 2.0  # centered on visible body
+                ty = (y + bh / 2.0) - th / 2.0
                 v_anchor = "center"
                 align = "cropped both ends — PNG centered on your visible body"
-            self.anchor_status = (
-                f"Anchor: middle ({source}) — {align}")
+            item["anchor_status"] = f"Anchor: middle ({source}) — {align}"
         else:
-            # Feet in frame: fit the whole PNG inside your silhouette,
-            # bottom-aligned — it stands where you stood.
+            v_anchor = "bottom"
             scale = min(bw / img_w, bh / img_h)
             tw = img_w * scale
             th = img_h * scale
             tx = center_x - tw / 2.0
-            ty = float(y + bh) - th  # bottom-aligned: feet on the floor line
-            self.anchor_status = (
-                f"Anchor: bottom ({source}) — PNG will stand on your feet")
+            ty = float(y + bh) - th
+            item["anchor_status"] = f"Anchor: bottom ({source}) — PNG will stand on your feet"
 
-        # User size multiplier, expanding from the anchor point: bottom-
-        # anchored PNGs grow/shrink from your feet line; middle-anchored
-        # PNGs grow/shrink from the uncropped body edge (head or feet), or
-        # from the visible-body center when cropped at both ends.
         try:
-            factor = float(self.size_scale)
+            factor = float(item.get("size_scale", 1.0))
         except (TypeError, ValueError):
             factor = 1.0
         if factor != 1.0:
-            factor = max(0.05, min(4.0, factor))
+            factor = max(0.10, min(3.0, factor))
             if anchor == "middle":
                 anchor_y = ty + th if v_anchor == "bottom" else ty
                 if v_anchor == "center":
@@ -238,83 +307,87 @@ class TransformPngEffect(Effect):
                 else:
                     ty = anchor_y - th / 2.0
             else:
-                anchor_y = ty + th  # floor / feet line
+                anchor_y = ty + th
                 tw *= factor
                 th *= factor
                 tx = center_x - tw / 2.0
                 ty = anchor_y - th
-        # Apply the manual drag offset on top of the auto placement.
-        tx += self.manual_offset[0]
-        ty += self.manual_offset[1]
+
+        # Fixed point that the auto-placed rect scales around as size_scale
+        # changes; used by preview corner-drag resizing to keep the opposite
+        # corner anchored without drift.
+        anchor_y = float(y + bh) if v_anchor == "bottom" else (
+            float(y) if v_anchor == "top" else float(y + bh / 2.0))
+        item["_anchor_point"] = (center_x, anchor_y)
+
+        off = item.get("manual_offset", (0.0, 0.0))
+        try:
+            ox, oy = float(off[0]), float(off[1])
+        except Exception:
+            ox, oy = 0.0, 0.0
+        tx += ox
+        ty += oy
         return (tx, ty, tw, th)
 
     def _probe_anchor(self, person_mask, frame_shape):
-        """Update the live anchor indicator (``anchor_status``) cheaply.
-
-        Runs every frame so the UI can show, before you even toggle,
-        which anchor Auto would pick: standing (silhouette touches no
-        frame edge) -> bottom; sitting (silhouette touches any frame
-        edge) -> middle. Respects the manual override.
-        """
-        mode = str(getattr(self, "anchor_mode", "auto") or "auto").lower()
-        if mode not in ("auto", "bottom", "middle"):
+        """Update live anchor indicator for the first/selected-ish item."""
+        # Use first PNG as representative for status label (simple).
+        with self._lock:
+            item = self.pngs[0] if self.pngs else None
+        if item is None:
+            self.anchor_status = "Anchor: no PNG added"
+            return
+        mode = str(item.get("anchor_mode", "auto") or "auto").lower()
+        if mode not in ("auto", "bottom", "middle", "none"):
             mode = "auto"
+        if mode == "none":
+            item["_feet"] = None
+            item["anchor_status"] = "Anchor: off (free placement — drag to move/resize)"
+            self.anchor_status = item["anchor_status"]
+            return
         if mode in ("bottom", "middle"):
-            self._feet = mode
-            self.anchor_status = f"Anchor: {mode} (manual override)"
+            item["_feet"] = mode
+            item["anchor_status"] = f"Anchor: {mode} (manual override)"
+            self.anchor_status = item["anchor_status"]
             return
         if person_mask is None:
-            self.anchor_status = "Anchor: no person detected"
+            item["anchor_status"] = "Anchor: no person detected"
+            self.anchor_status = item["anchor_status"]
             return
         alpha = _mask_alpha(person_mask)
         guess = feet_in_frame(alpha)
         if guess == "middle":
-            self._feet = "middle"
-            self.anchor_status = (
+            item["_feet"] = "middle"
+            item["anchor_status"] = (
                 "Anchor: middle (auto · sitting — your silhouette touches "
-                "a frame edge) — PNG aligned with your visible body, "
-                "cropped like you")
+                "a frame edge) — PNG aligned with your visible body, cropped like you")
         elif guess == "bottom":
-            self._feet = "bottom"
-            self.anchor_status = (
+            item["_feet"] = "bottom"
+            item["anchor_status"] = (
                 "Anchor: bottom (auto · standing — your silhouette touches "
                 "no frame edge, feet visible) — PNG will stand on your feet")
         else:
-            self.anchor_status = "Anchor: no person detected"
+            item["anchor_status"] = "Anchor: no person detected"
+        self.anchor_status = item["anchor_status"]
 
-    def set_manual_offset(self, x: float, y: float):
-        """Set a manual (x, y) offset in frame pixels applied on top of the
-        auto-computed placement, so you can drag the PNG wherever you want.
-        """
-        try:
-            self.manual_offset = (float(x), float(y))
-        except (TypeError, ValueError):
-            self.manual_offset = (0.0, 0.0)
+    def _capture(self, item, frame, background, person_mask):
+        img = self.get_trimmed(item)
+        if img is not None and item.get("placement") is None:
+            mode = str(item.get("anchor_mode", "auto") or "auto").lower()
+            alpha = _mask_alpha(person_mask) if person_mask is not None else None
+            bounds = _person_bounds(alpha) if alpha is not None else None
+            if mode == "none" or bounds:
+                item["placement"] = self._compute_placement(
+                    item, bounds, frame.shape, img.shape, alpha=alpha)
 
-    def _capture(self, frame, background, person_mask):
-        """Freeze the backdrop and placement for this transformation."""
-        if background is not None and self._bg_snapshot is None:
-            self._bg_snapshot = background.copy()
-        img = self._get_trimmed() if self.transform_img is not None else None
-        if img is not None and self._placement is None and person_mask is not None:
-            alpha = _mask_alpha(person_mask)
-            bounds = _person_bounds(alpha)
-            if bounds:
-                self._placement = self._compute_placement(
-                    bounds, frame.shape, img.shape, alpha=alpha)
-
-    def _clear(self):
-        self._bg_snapshot = None
-        self._placement = None
+    def _clear(self, item):
+        item["bg_snapshot"] = None
+        item["placement"] = None
 
     # -------------------------------------------------------------- drawing
-
     def _paste_png(self, base, img, placement, alpha):
-        """Composite *img* onto *base* at *placement* with a pop-in scale."""
         tx, ty, tw, th = placement
         frame_h, frame_w = base.shape[:2]
-
-        # Slight overshoot settle: starts at 92% size, grows to 100%.
         size = 0.92 + 0.08 * _smoothstep(alpha)
         cur_w = max(1, int(round(tw * size)))
         cur_h = max(1, int(round(th * size)))
@@ -324,8 +397,6 @@ class TransformPngEffect(Effect):
         cur_y = int(round(center_y - cur_h / 2.0))
 
         resized = cv2.resize(img, (cur_w, cur_h), interpolation=cv2.INTER_AREA)
-
-        # Clip to the frame — overflow (the cropped-body case) is cut off.
         x0, y0 = max(0, cur_x), max(0, cur_y)
         x1, y1 = min(frame_w, cur_x + cur_w), min(frame_h, cur_y + cur_h)
         if x1 <= x0 or y1 <= y0:
@@ -344,58 +415,89 @@ class TransformPngEffect(Effect):
         base[y0:y1, x0:x1] = (patch * a + roi * (1.0 - a)).astype(np.uint8)
         return base
 
-    # -------------------------------------------------------------- contract
+    # -------------------------------------------------------------- hit test
+    def hit_test(self, frame_x, frame_y):
+        """Return topmost PNG item id whose current placement contains point."""
+        with self._lock:
+            return self._hit_test_locked(frame_x, frame_y)
 
+    def _hit_test_locked(self, frame_x, frame_y):
+        # iterate in reverse so last-added (drawn last/topmost) is picked first
+        for item in reversed(self.pngs):
+            p = item.get("placement")
+            a = float(item.get("alpha", 0.0))
+            if not p or a <= 0.01:
+                continue
+            tx, ty, tw, th = p
+            if tx <= frame_x <= tx + tw and ty <= frame_y <= ty + th:
+                return item.get("id")
+        return None
+
+    # -------------------------------------------------------------- contract
     def apply(self, frame, background, person_mask, active, dt, raw_frame=None):
-        # Refresh the live anchor indicator even while idle, so the UI
-        # shows bottom/middle before the effect is toggled.
+        with self._lock:
+            return self._apply_locked(frame, background, person_mask, active, dt, raw_frame)
+
+    def _apply_locked(self, frame, background, person_mask, active, dt, raw_frame=None):
+        # Probe anchor status using current mask/frame (for UI label)
         try:
             self._probe_anchor(person_mask, frame.shape)
         except Exception:
             pass
 
-        # Rising edge: freeze backdrop + silhouette placement once.
-        if active and not self._was_active:
-            self._clear()
-            self._capture(frame, background, person_mask)
-        self._was_active = active
+        if not self.pngs:
+            # No PNGs: behave as pass-through (old effect used to vanish without image; but add_png with no pngs means nothing to add)
+            self._sync_compat_from_first()
+            return frame.copy()
 
-        # Lazily capture if we toggled on before mask/background existed.
-        if active:
-            img = self._get_trimmed() if self.transform_img is not None else None
-            if self._bg_snapshot is None or (img is not None and self._placement is None):
-                self._capture(frame, background, person_mask)
-
-        # Advance the transform amount (drives both fades).
         step_dt = float(dt) if dt else 0.016
         if self.fade_seconds and self.fade_seconds > 0:
             step = step_dt / float(self.fade_seconds)
         else:
             step = 1.0
-        if active:
-            self._alpha = min(1.0, self._alpha + step)
-        else:
-            self._alpha = max(0.0, self._alpha - step)
 
-        if self._alpha <= 0.0:
-            self._clear()
+        # Update per-item alpha/placement. PNGs composite over the live frame;
+        # hiding the user is handled separately by the manual Disappear toggle.
+        any_visible = False
+        for item in self.pngs:
+            if active and not item.get("was_active", False):
+                self._clear(item)
+                self._capture(item, frame, background, person_mask)
+            item["was_active"] = bool(active)
+
+            if active:
+                img = self.get_trimmed(item)
+                if img is not None and item.get("placement") is None:
+                    self._capture(item, frame, background, person_mask)
+
+            a = float(item.get("alpha", 0.0))
+            if active:
+                a = min(1.0, a + step)
+            else:
+                a = max(0.0, a - step)
+            item["alpha"] = a
+
+            if a <= 0.0 and not active:
+                self._clear(item)
+            if a > 0.0:
+                any_visible = True
+
+        self._sync_compat_from_first()
+        if not any_visible:
             return frame.copy()
 
-        # Base image: crossfade live feed <-> frozen background. Without a
-        # captured background there is nothing to crossfade to, so the PNG
-        # is composited over the live feed.
-        if self._bg_snapshot is not None:
-            snap = self._bg_snapshot
-            if snap.shape[:2] != frame.shape[:2]:
-                snap = cv2.resize(snap, (frame.shape[1], frame.shape[0]),
-                                  interpolation=cv2.INTER_AREA)
-            a = self._alpha
-            base = (snap.astype(np.float32) * a +
-                    frame.astype(np.float32) * (1.0 - a)).astype(np.uint8)
-        else:
-            base = frame.copy()
+        base = frame.copy()
 
-        img = self._get_trimmed() if self.transform_img is not None else None
-        if img is not None and self._placement is not None:
-            base = self._paste_png(base, img, self._placement, self._alpha)
+        # Draw each PNG at its own alpha.
+        for item in self.pngs:
+            a = float(item.get("alpha", 0.0))
+            if a <= 0.0:
+                continue
+            img = self.get_trimmed(item)
+            placement = item.get("placement")
+            if img is None or placement is None:
+                continue
+            base = self._paste_png(base, img, placement, a)
         return base
+
+

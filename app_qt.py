@@ -55,9 +55,9 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
     QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
-    QHeaderView, QSizePolicy, QFontComboBox,
+    QHeaderView, QSizePolicy,
 )
-from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette, QFont
+from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPalette
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -70,6 +70,13 @@ from app import (
     load_bindings, save_bindings, EffectLoader, _Gate,
     classify_gesture, hands_touch_at_chest, joined_palms, fingers_on_forehead,
 )
+
+if str(EFFECTS_DIR) not in sys.path:
+    sys.path.insert(0, str(EFFECTS_DIR))
+try:
+    import text_overlay as text_overlay_fonts
+except Exception:  # pragma: no cover - font dropdown falls back to "(Default)"
+    text_overlay_fonts = None
 
 SOUNDS_FILE = os.path.join(HERE, "sounds.json")
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
@@ -229,9 +236,13 @@ def _load_settings() -> dict:
         "chroma_similarity": 0.35,           # 0..1
         "chroma_key_rgb": [0, 255, 0],
         "fade_seconds": 1.0,
-        "transform_fade_seconds": 0.45,      # Transform PNG's own fade (s)
-        "transform_size_percent": 100,       # Transform PNG size multiplier %
-        "transform_anchor_mode": "auto",     # "auto" | "bottom" | "middle"
+        "transform_fade_seconds": 0.45,      # legacy single-PNG fade (migrated)
+        "add_png_fade_seconds": 0.45,        # Add PNG fade (s)
+        "transform_size_percent": 100,       # legacy single-PNG size
+        "transform_anchor_mode": "auto",     # legacy single-PNG anchor
+        "transform_offset_x": 0,             # legacy single-PNG offset
+        "transform_offset_y": 0,             # legacy single-PNG offset
+        "add_pngs": [],                      # [{path,size_pct,anchor_mode,offset_x,offset_y}]
         # Text overlay (topmost, draggable) — saved to settings.json.
         "text_overlay_text": "",             # text string
         "text_overlay_size": 32,             # font size px
@@ -240,15 +251,67 @@ def _load_settings() -> dict:
         "text_overlay_bold": False,
         "text_overlay_italic": False,
         "text_overlay_shadow": False,
+        "text_overlay_align": "left",
         "text_overlay_pos_x": 0,             # frame-pixel offset from top-left
         "text_overlay_pos_y": 0,
     }
     try:
         if os.path.exists(SETTINGS_FILE):
             with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                defaults.update(json.load(f))
+                data = json.load(f)
+            if isinstance(data, dict):
+                defaults.update(data)
     except Exception:
         pass
+
+    # Normalize Add PNG settings
+    try:
+        defaults["add_png_fade_seconds"] = max(0.0, float(defaults.get(
+            "add_png_fade_seconds", defaults.get("transform_fade_seconds", 0.45))))
+    except (TypeError, ValueError):
+        defaults["add_png_fade_seconds"] = 0.45
+    try:
+        defaults["transform_size_percent"] = max(10, min(300, int(defaults.get("transform_size_percent", 100))))
+    except (TypeError, ValueError):
+        defaults["transform_size_percent"] = 100
+    if defaults.get("transform_anchor_mode") not in ("auto", "bottom", "middle", "none"):
+        defaults["transform_anchor_mode"] = "auto"
+    for _k in ("transform_offset_x", "transform_offset_y"):
+        try:
+            defaults[_k] = int(defaults.get(_k, 0))
+        except (TypeError, ValueError):
+            defaults[_k] = 0
+    norm_pngs = []
+    if isinstance(defaults.get("add_pngs"), list):
+        for it in defaults["add_pngs"]:
+            if not isinstance(it, dict):
+                continue
+            p = it.get("path")
+            if not isinstance(p, str) or not p:
+                continue
+            try:
+                pct = max(10, min(300, int(it.get("size_pct", 100))))
+            except (TypeError, ValueError):
+                pct = 100
+            anchor = str(it.get("anchor_mode", "auto"))
+            if anchor not in ("auto", "bottom", "middle", "none"):
+                anchor = "auto"
+            try:
+                ox = int(it.get("offset_x", 0))
+            except (TypeError, ValueError):
+                ox = 0
+            try:
+                oy = int(it.get("offset_y", 0))
+            except (TypeError, ValueError):
+                oy = 0
+            norm_pngs.append({
+                "path": p,
+                "size_pct": pct,
+                "anchor_mode": anchor,
+                "offset_x": ox,
+                "offset_y": oy,
+            })
+    defaults["add_pngs"] = norm_pngs
     return defaults
 
 
@@ -541,11 +604,9 @@ class AyecamWorker(QObject):
         st["gesture_status"] = (f"Hand: {st['last_detected_gesture']}"
                                  if st["last_detected_gesture"] else "Hand: not detected")
 
-        # Live Transform PNG anchor indicator: run this cheap probe every
-        # frame even when the effect is not active, so the UI can show
-        # standing vs sitting before you toggle the effect.
+        # Live Add PNG anchor indicator: run this cheap probe every frame.
         try:
-            _tx_probe = st["loader"].instances.get("transform_png")
+            _tx_probe = st["loader"].instances.get("add_png") or st["loader"].instances.get("transform_png")
             if _tx_probe is not None and hasattr(_tx_probe, "_probe_anchor"):
                 _tx_probe._probe_anchor(person_mask, frame.shape)
                 st["transform_status"] = getattr(_tx_probe, "anchor_status", "") or ""
@@ -613,13 +674,19 @@ class AyecamWorker(QObject):
         def _effect_priority(name):
             if name == "face_pixelate":
                 return 0
-            if name in ("face_overlay", "full_overlay", "transform_png"):
+            if name == "disappear":
+                return 1  # replaces you with the background, beneath overlays
+            if name in ("face_overlay", "full_overlay", "transform_png", "add_png"):
                 return 2
             if name == "text_overlay":
                 return 3  # drawn last, on top of everything
             return 1
 
         loader = st["loader"]
+        # Map legacy "transform_png" binding/forced key onto the renamed "add_png" plugin.
+        if "transform_png" in candidate_effects and "add_png" in loader.instances:
+            candidate_effects.discard("transform_png")
+            candidate_effects.add("add_png")
         for effect_name in sorted(candidate_effects, key=_effect_priority):
             if effect_name == "(None)" or effect_name not in loader.instances:
                 continue
@@ -628,9 +695,14 @@ class AyecamWorker(QObject):
             applied_effects.add(effect_name)
 
             active = bool(st["forced_effects"].get(effect_name, False))
+            if effect_name == "add_png":
+                active = active or bool(st["forced_effects"].get("transform_png", False))
             for gesture in gesture_list:
                 binding = bindings.get(gesture, {})
-                if binding.get("effect", "(None)") == effect_name:
+                bound_name = binding.get("effect", "(None)")
+                if effect_name == "add_png" and bound_name == "transform_png":
+                    bound_name = "add_png"
+                if bound_name == effect_name:
                     mode = binding.get("mode", "hold")
                     s = gesture_state[gesture]
                     if mode == "hold":
@@ -707,6 +779,26 @@ class AyecamWorker(QObject):
             lines.append(f"Gesture: {tag}")
         self._draw_top_left_overlay(preview_frame, lines)
 
+        # Trash badges at the top-left corner of each visible PNG (preview only).
+        add_eff = loader.instances.get("add_png") or loader.instances.get("transform_png")
+        st["trash_badges"] = self._draw_add_png_trash_badges(preview_frame, add_eff)
+        # Resize box + corner handles for the selected Add PNG (preview only).
+        if add_eff is not None and (
+                st["forced_effects"].get("add_png", False)
+                or st["forced_effects"].get("transform_png", False)):
+            st["png_handles"] = self._draw_add_png_selection(
+                preview_frame, add_eff, st.get("selected_add_png_id"))
+        else:
+            st["png_handles"] = []
+        # Resize box + corner handles for the active Text Overlay (preview only).
+        txt_eff = loader.instances.get("text_overlay")
+        if txt_eff is not None and bool(st["forced_effects"].get("text_overlay", False)):
+            st["text_bbox"], st["text_handles"] = self._draw_text_overlay_handles(
+                preview_frame, txt_eff)
+        else:
+            st["text_bbox"] = None
+            st["text_handles"] = []
+
         # --- virtual cam output (RGB) — clean, no UI overlays, no keying ---
         if cam is not None:
             try:
@@ -775,6 +867,133 @@ class AyecamWorker(QObject):
         return person_mask
 
     @staticmethod
+    def _draw_add_png_trash_badges(frame, add_eff):
+        """Draw a small trash icon at the top-left of every visible Add PNG.
+
+        Returns a list of (x0, y0, x1, y1, item_id) rects in frame coords for
+        click hit-testing on the preview label (UI-only; never sent to vcam).
+        """
+        if add_eff is None or not hasattr(add_eff, "snapshot"):
+            return []
+        h, w = frame.shape[:2]
+        badge = max(18, min(36, int(w * 0.04)))
+        badges = []
+        for item in add_eff.snapshot():
+            if float(item.get("alpha", 0.0)) <= 0.05:
+                continue
+            p = item.get("placement")
+            if not p:
+                continue
+            tx, ty, tw, th = p
+            x0 = max(0, int(round(tx)))
+            y0 = max(0, int(round(ty)))
+            x1 = min(w, x0 + badge)
+            y1 = min(h, y0 + badge)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            # Dark badge with light border
+            cv2.rectangle(frame, (x0, y0), (x1 - 1, y1 - 1), (20, 20, 20), -1)
+            cv2.rectangle(frame, (x0, y0), (x1 - 1, y1 - 1), (230, 230, 230), 1)
+            # Simple trash-can glyph: lid, handle, body, two ribs
+            bx0, by0 = x0 + max(3, badge // 5), y0 + max(4, badge // 5)
+            bx1, by1 = x1 - 1 - max(3, badge // 5), y1 - 1 - max(3, badge // 5)
+            if bx1 > bx0 + 4 and by1 > by0 + 6:
+                lid_y = by0 + max(2, (by1 - by0) // 5)
+                cv2.line(frame, (bx0, lid_y), (bx1, lid_y), (240, 240, 240), 1, cv2.LINE_AA)
+                mx = (bx0 + bx1) // 2
+                cv2.line(frame, (mx - 1, by0), (mx - 1, lid_y), (240, 240, 240), 1, cv2.LINE_AA)
+                cv2.line(frame, (mx + 1, by0), (mx + 1, lid_y), (240, 240, 240), 1, cv2.LINE_AA)
+                body_x0, body_x1 = bx0 + 1, bx1 - 1
+                body_y0, body_y1 = lid_y + 1, by1
+                cv2.rectangle(frame, (body_x0, body_y0), (body_x1, body_y1), (240, 240, 240), 1)
+                for frac in (0.35, 0.65):
+                    rx = int(round(body_x0 + (body_x1 - body_x0) * frac))
+                    cv2.line(frame, (rx, body_y0 + 2), (rx, body_y1 - 2), (240, 240, 240), 1, cv2.LINE_AA)
+            badges.append((x0, y0, x1, y1, item.get("id")))
+        return badges
+
+    @staticmethod
+    def _draw_add_png_selection(frame, add_eff, selected_id=None):
+        """Draw a border + 4 corner resize handles around the selected Add PNG.
+
+        Returns ``[(x0, y0, x1, y1, corner, item_id)]`` hit rects in frame
+        coords for click hit-testing on the preview label. Preview-only; never
+        sent to the virtual camera.
+        """
+        if add_eff is None or not hasattr(add_eff, "snapshot"):
+            return []
+        item = None
+        for it in add_eff.snapshot():
+            if it.get("id") == selected_id:
+                item = it
+                break
+        if item is None or float(item.get("alpha", 0.0)) <= 0.05:
+            return []
+        p = item.get("placement")
+        if not p:
+            return []
+        h, w = frame.shape[:2]
+        tx, ty, tw, th = p
+        x0, y0 = max(0, int(round(tx))), max(0, int(round(ty)))
+        x1, y1 = min(w, int(round(tx + tw))), min(h, int(round(ty + th)))
+        if x1 <= x0 or y1 <= y0:
+            return []
+        color = (255, 215, 135)  # BGR: warm cyan/gold accent
+        cv2.rectangle(frame, (x0, y0), (x1 - 1, y1 - 1), color, 1)
+        r = max(5, min(10, int(w * 0.012)))
+        # Skip any corner covered by a PNG's trash badge (trash wins there).
+        badge = max(18, min(36, int(w * 0.04)))
+        badges = []
+        for it in add_eff.snapshot():
+            if float(it.get("alpha", 0.0)) <= 0.05:
+                continue
+            p2 = it.get("placement")
+            if not p2:
+                continue
+            bx0, by0 = max(0, int(round(p2[0]))), max(0, int(round(p2[1])))
+            badges.append((bx0, by0, min(w, bx0 + badge), min(h, by0 + badge)))
+        handles = []
+        item_id = item.get("id")
+        for name, hx, hy in (("tl", x0, y0), ("tr", x1 - 1, y0),
+                             ("bl", x0, y1 - 1), ("br", x1 - 1, y1 - 1)):
+            if any(bx0 <= hx <= bx1 and by0 <= hy <= by1
+                   for bx0, by0, bx1, by1 in badges):
+                continue
+            cv2.rectangle(frame, (hx - r, hy - r), (hx + r, hy + r), (20, 20, 20), -1)
+            cv2.rectangle(frame, (hx - r, hy - r), (hx + r, hy + r), color, 1)
+            cv2.line(frame, (hx - 2, hy - 2), (hx + 2, hy + 2), color, 1, cv2.LINE_AA)
+            handles.append((hx - r - 4, hy - r - 4, hx + r + 4, hy + r + 4, name, item_id))
+        return handles
+
+    @staticmethod
+    def _draw_text_overlay_handles(frame, txt_eff):
+        """Draw a selection box + 4 corner resize handles around overlay text.
+
+        Returns ``(bbox, handles)`` where ``bbox`` is ``(x0,y0,x1,y1)`` in frame
+        coords (clipped) and ``handles`` is a list of
+        ``(x0, y0, x1, y1, corner_name)`` hit rects for the preview label.
+        Preview-only; never sent to the virtual camera.
+        """
+        bbox = getattr(txt_eff, "text_bbox", None)
+        if not bbox:
+            return None, []
+        h, w = frame.shape[:2]
+        x0, y0 = max(0, int(round(bbox[0]))), max(0, int(round(bbox[1])))
+        x1, y1 = min(w, int(round(bbox[2]))), min(h, int(round(bbox[3])))
+        if x1 <= x0 or y1 <= y0:
+            return None, []
+        cv2.rectangle(frame, (x0, y0), (x1 - 1, y1 - 1), (210, 210, 255), 1)
+        r = max(5, min(10, int(w * 0.012)))
+        handles = []
+        for name, hx, hy in (("tl", x0, y0), ("tr", x1 - 1, y0),
+                             ("bl", x0, y1 - 1), ("br", x1 - 1, y1 - 1)):
+            cv2.rectangle(frame, (hx - r, hy - r), (hx + r, hy + r), (20, 20, 20), -1)
+            cv2.rectangle(frame, (hx - r, hy - r), (hx + r, hy + r), (255, 255, 255), 1)
+            cv2.line(frame, (hx - 2, hy - 2), (hx + 2, hy + 2), (255, 255, 255), 1, cv2.LINE_AA)
+            handles.append((hx - r - 4, hy - r - 4, hx + r + 4, hy + r + 4, name))
+        return (x0, y0, x1, y1), handles
+
+    @staticmethod
     def _draw_overlay(frame, text):
         """Draw a centered status overlay on a BGR frame (in place)."""
         h, w = frame.shape[:2]
@@ -815,8 +1034,10 @@ class AyecamQt(QMainWindow):
         "face_pixelate": "Face Pixelate",
         "face_overlay": "Face Overlay",
         "full_overlay": "Full Overlay",
-        "transform_png": "Transform PNG",
+        "transform_png": "Add PNG",
+        "add_png": "Add PNG",
         "text_overlay": "Text Overlay",
+        "disappear": "Disappear",
     }
 
     def __init__(self):
@@ -843,34 +1064,39 @@ class AyecamQt(QMainWindow):
         self.loader = EffectLoader()
         self.effect_names = self.loader.reload()
 
-        # Apply saved Transform PNG size, anchor mode and fade.
-        _tx_eff = self.loader.instances.get("transform_png")
+        # Apply saved Add PNG settings (multi-PNG).
+        self.add_png_items = []  # list of dicts: {id,path}
+        self._selected_add_png_id = None
+        _tx_eff = self.loader.instances.get("add_png") or self.loader.instances.get("transform_png")
         if _tx_eff is not None:
-            if hasattr(_tx_eff, "size_scale"):
-                try:
-                    _tx_eff.size_scale = max(50, min(300, int(self.settings.get("transform_size_percent", 100)))) / 100.0
-                except (TypeError, ValueError):
-                    pass
-            if hasattr(_tx_eff, "anchor_mode"):
-                _amode = str(self.settings.get("transform_anchor_mode", "auto"))
-                _tx_eff.anchor_mode = _amode if _amode in ("auto", "bottom", "middle") else "auto"
-            if hasattr(_tx_eff, "fade_seconds"):
-                try:
-                    # Transform PNG has its own fade control (falls back to
-                    # the shared overlay fade for older settings files).
-                    _tx_fade = self.settings.get("transform_fade_seconds",
-                                                 self.settings.get("fade_seconds", 0.45))
-                    _tx_eff.fade_seconds = float(_tx_fade)
-                except (TypeError, ValueError):
-                    pass
-            # Apply saved manual drag position (X/Y offset in frame pixels).
-            if hasattr(_tx_eff, "set_manual_offset"):
-                try:
-                    _off_x = int(self.settings.get("transform_offset_x", 0))
-                    _off_y = int(self.settings.get("transform_offset_y", 0))
-                    _tx_eff.set_manual_offset(_off_x, _off_y)
-                except (TypeError, ValueError):
-                    pass
+            try:
+                _tx_eff.fade_seconds = float(self.settings.get("add_png_fade_seconds",
+                                                self.settings.get("transform_fade_seconds",
+                                                self.settings.get("fade_seconds", 0.45))))
+            except (TypeError, ValueError):
+                pass
+            saved_items = self.settings.get("add_pngs", [])
+            if not isinstance(saved_items, list):
+                saved_items = []
+            # Migration from legacy single-PNG keys (no path was stored historically; nothing to recover)
+            for it in saved_items:
+                if not isinstance(it, dict):
+                    continue
+                path = it.get("path")
+                if not path or not os.path.exists(path):
+                    continue
+                img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+                if img is None:
+                    continue
+                item_id = _tx_eff.add_png(path, img=img)
+                if not item_id:
+                    continue
+                _tx_eff.set_size_scale(max(10, min(300, int(it.get("size_pct", 100)))) / 100.0, item_id=item_id)
+                _tx_eff.set_anchor_mode(str(it.get("anchor_mode", "auto")), item_id=item_id)
+                _tx_eff.set_manual_offset(int(it.get("offset_x", 0)), int(it.get("offset_y", 0)), item_id=item_id)
+                self.add_png_items.append({"id": item_id, "path": path})
+            if self.add_png_items:
+                self._selected_add_png_id = self.add_png_items[-1]["id"]
 
         # Apply saved Text Overlay settings.
         self.text_overlay_color = (255, 255, 255)
@@ -904,6 +1130,7 @@ class AyecamQt(QMainWindow):
                 pass
             try:
                 _txt_eff.set_shadow(bool(self.settings.get("text_overlay_shadow", False)))
+                _txt_eff.set_align(str(self.settings.get("text_overlay_align", "left")))
             except (TypeError, ValueError):
                 pass
             try:
@@ -942,6 +1169,11 @@ class AyecamQt(QMainWindow):
             "last_detected_gesture": None,
             "last_detected_time": 0.0,
             "latest_preview": None,
+            "trash_badges": [],
+            "text_bbox": None,
+            "text_handles": [],
+            "png_handles": [],
+            "selected_add_png_id": self._selected_add_png_id,
             "frame_counter": 0,
             "frame_lock": threading.Lock(),
             "models_ready": False,
@@ -966,12 +1198,21 @@ class AyecamQt(QMainWindow):
         self._gesture_status_items = {}
         self._sound_procs = []
         self.overlay_path = None
-        self.transform_path = None
+        self.transform_path = None  # legacy; no longer primary
+        self.add_png_items = getattr(self, "add_png_items", [])
+        self._selected_add_png_id = getattr(self, "_selected_add_png_id", None)
         # Drag-to-reposition state for an effect on the live preview.
         # Supports Transform PNG (manual_offset) and Text Overlay (position).
         self._dragging_effect = None   # effect name being dragged, or None
         self._drag_start_label_pos = None  # QPointF, where drag started (label coords)
         self._drag_offset_start = (0.0, 0.0)  # (x, y) offset at drag start
+        self._drag_text_corner = None  # corner name when resizing text overlay
+        self._drag_text_start_rect = None  # unclipped text rect at drag start
+        self._drag_text_start_size = 32  # font size at drag start
+        self._drag_png_start_placement = None  # (tx, ty, tw, th) at drag start
+        self._drag_png_start_scale = 1.0
+        self._drag_png_start_offset = (0.0, 0.0)
+        self._drag_png_anchor_point = None
         self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
 
         self._build_ui()
@@ -984,6 +1225,7 @@ class AyecamQt(QMainWindow):
 
         self._apply_theme(str(self.settings.get("theme", "Monochrome")))
         self._refresh_image_previews()
+        self._sync_add_png_controls_from_selection()
         self._log("Ready. Pick a camera and press Start.")
         self._log("Effects loaded: " + (", ".join(self.effect_names) if self.effect_names else "(none)"))
         self.start_http_api()
@@ -1222,86 +1464,81 @@ class AyecamQt(QMainWindow):
         ov_lay.addLayout(fade_row)
         t.addWidget(ov)
 
-        # Transform PNG gets its own panel (toggle, image, size, anchor,
-        # and its own fade) so it stays separate from the shared overlays.
+        # Add PNG panel (multi-PNG): add, list with thumbnails+trash, per-PNG controls.
         tx = QFrame()
         tx_lay = QVBoxLayout(tx)
-        tx_lay.addWidget(QLabel("Transform PNG"))
+        tx_lay.addWidget(QLabel("Add PNG"))
         _tx_btn = QPushButton(f"{self.TOGGLE_LABELS['transform_png']}: OFF")
-        _tx_btn.clicked.connect(
-            lambda _c=False: self._toggle_effect("transform_png"))
+        _tx_btn.clicked.connect(lambda _c=False: self._toggle_effect("transform_png"))
         tx_lay.addWidget(_tx_btn)
         self._toggle_buttons["transform_png"] = _tx_btn
-        transform_pick_btn = QPushButton("Pick Transform Image")
-        transform_pick_btn.clicked.connect(self._pick_transform_image)
-        tx_lay.addWidget(transform_pick_btn)
-        # Live preview of the Transform PNG image (separate slot from the
-        # shared overlay image). Fixed-size box, caption below, so picking
-        # an image never changes the panel width.
-        tx_lay.addWidget(QLabel("Preview:"))
-        self.transform_preview_label = self._make_preview_label()
-        tx_lay.addWidget(self.transform_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.transform_caption = QLabel("No transform image selected")
+
+        add_png_btn = QPushButton("Add PNG")
+        add_png_btn.clicked.connect(self._pick_transform_image)
+        tx_lay.addWidget(add_png_btn)
+
+        tx_lay.addWidget(QLabel("PNGs (click a row to edit; drag on preview to reposition):"))
+        self.add_png_list_container = QWidget()
+        self.add_png_list_layout = QVBoxLayout(self.add_png_list_container)
+        self.add_png_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.add_png_list_layout.setSpacing(4)
+        tx_lay.addWidget(self.add_png_list_container)
+
+        self.transform_preview_label = self._make_preview_label()  # legacy name used by refresh helpers
+        self.transform_preview_label.setVisible(False)
+        self.transform_caption = QLabel("No PNGs added")
         self.transform_caption.setWordWrap(True)
         self.transform_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         tx_lay.addWidget(self.transform_caption)
-        # Transform PNG size: multiplier on the silhouette fit (100% = as-is).
+
+        # Per-PNG size
         size_row = QHBoxLayout()
-        size_row.addWidget(QLabel("Transform PNG size:"))
+        size_row.addWidget(QLabel("Selected PNG size:"))
         self.transform_size_slider = QSlider(Qt.Orientation.Horizontal)
-        self.transform_size_slider.setRange(50, 300)
+        self.transform_size_slider.setRange(10, 300)
         self.transform_size_slider.setSingleStep(1)
         self.transform_size_slider.setPageStep(10)
-        _pct = int(self.settings.get("transform_size_percent", 100))
-        self.transform_size_slider.setValue(max(50, min(300, _pct)))
+        self.transform_size_slider.setValue(100)
         size_row.addWidget(self.transform_size_slider, 1)
         self.transform_size_spin = QSpinBox()
-        self.transform_size_spin.setRange(50, 300)
+        self.transform_size_spin.setRange(10, 300)
         self.transform_size_spin.setSuffix("%")
-        self.transform_size_spin.setValue(max(50, min(300, _pct)))
+        self.transform_size_spin.setValue(100)
         self.transform_size_spin.setFixedWidth(72)
         size_row.addWidget(self.transform_size_spin)
         tx_lay.addLayout(size_row)
         self.transform_size_slider.valueChanged.connect(self._on_transform_size_changed)
         self.transform_size_spin.valueChanged.connect(self._on_transform_size_changed)
-        # Anchor override + live indicator. Auto: silhouette touches no
-        # frame edge = standing -> bottom; touches any edge = sitting ->
-        # middle. Manual Bottom/Middle override the guess.
+
+        # Anchor
         anchor_row = QHBoxLayout()
         anchor_row.addWidget(QLabel("Anchor:"))
         self.transform_anchor_combo = QComboBox()
         self.transform_anchor_combo.addItem("Auto", "auto")
         self.transform_anchor_combo.addItem("Bottom (standing)", "bottom")
         self.transform_anchor_combo.addItem("Middle (sitting)", "middle")
-        _amode = str(self.settings.get("transform_anchor_mode", "auto"))
-        _idx = self.transform_anchor_combo.findData(_amode)
-        if _idx >= 0:
-            self.transform_anchor_combo.setCurrentIndex(_idx)
-        self.transform_anchor_combo.currentIndexChanged.connect(
-            self._on_transform_anchor_changed)
+        self.transform_anchor_combo.addItem("Off (free placement)", "none")
+        self.transform_anchor_combo.currentIndexChanged.connect(self._on_transform_anchor_changed)
         anchor_row.addWidget(self.transform_anchor_combo, 1)
         tx_lay.addLayout(anchor_row)
-        self.transform_anchor_label = QLabel("Anchor: no person detected")
+        self.transform_anchor_label = QLabel("Anchor: no PNG added")
         self.transform_anchor_label.setWordWrap(True)
         tx_lay.addWidget(self.transform_anchor_label)
-        # Manual drag position: X/Y offset in frame pixels applied on top of
-        # the auto-computed placement, so you can move the PNG wherever you
-        # want (including partially off-screen).
+
+        # Manual position for selected PNG
         offset_row = QHBoxLayout()
         offset_row.addWidget(QLabel("Position X:"))
         self.transform_offset_x_spin = QSpinBox()
         self.transform_offset_x_spin.setRange(-4096, 4096)
         self.transform_offset_x_spin.setSingleStep(10)
-        self.transform_offset_x_spin.setValue(int(
-            self.settings.get("transform_offset_x", 0)))
+        self.transform_offset_x_spin.setValue(0)
         self.transform_offset_x_spin.setFixedWidth(90)
         offset_row.addWidget(self.transform_offset_x_spin)
         offset_row.addWidget(QLabel("Position Y:"))
         self.transform_offset_y_spin = QSpinBox()
         self.transform_offset_y_spin.setRange(-4096, 4096)
         self.transform_offset_y_spin.setSingleStep(10)
-        self.transform_offset_y_spin.setValue(int(
-            self.settings.get("transform_offset_y", 0)))
+        self.transform_offset_y_spin.setValue(0)
         self.transform_offset_y_spin.setFixedWidth(90)
         offset_row.addWidget(self.transform_offset_y_spin)
         reset_btn = QPushButton("Reset position")
@@ -1310,19 +1547,16 @@ class AyecamQt(QMainWindow):
         offset_row.addWidget(reset_btn)
         offset_row.addStretch(1)
         tx_lay.addLayout(offset_row)
-        self.transform_offset_x_spin.valueChanged.connect(
-            self._on_transform_offset_changed)
-        self.transform_offset_y_spin.valueChanged.connect(
-            self._on_transform_offset_changed)
-        # Transform PNG's own fade, independent of the shared overlay fade.
+        self.transform_offset_x_spin.valueChanged.connect(self._on_transform_offset_changed)
+        self.transform_offset_y_spin.valueChanged.connect(self._on_transform_offset_changed)
+
+        # Global Add PNG fade
         tx_fade_row = QHBoxLayout()
         tx_fade_row.addWidget(QLabel("Fade seconds:"))
         self.transform_fade_spin = QDoubleSpinBox()
         self.transform_fade_spin.setRange(0.0, 10.0)
         self.transform_fade_spin.setSingleStep(0.1)
-        self.transform_fade_spin.setValue(float(
-            self.settings.get("transform_fade_seconds",
-                              self.settings.get("fade_seconds", 0.45))))
+        self.transform_fade_spin.setValue(float(self.settings.get("add_png_fade_seconds", self.settings.get("transform_fade_seconds", 0.45))))
         self.transform_fade_spin.valueChanged.connect(self._on_transform_fade_changed)
         tx_fade_row.addWidget(self.transform_fade_spin)
         tx_fade_row.addStretch(1)
@@ -1381,12 +1615,23 @@ class AyecamQt(QMainWindow):
         # Font family + bold/italic/shadow.
         font_row = QHBoxLayout()
         font_row.addWidget(QLabel("Font:"))
-        self.text_overlay_font_combo = QFontComboBox()
-        self.text_overlay_font_combo.setCurrentFont(QFont(""))
-        self.text_overlay_font_combo.setCurrentText(str(
-            self.settings.get("text_overlay_font", "")))
-        self.text_overlay_font_combo.currentTextChanged.connect(
-            self._on_text_overlay_font_changed)
+        self.text_overlay_font_combo = QComboBox()
+        self.text_overlay_font_combo.setToolTip(
+            "Choose an installed font; drag a corner of the text box on the "
+            "preview to resize the text.")
+        self.text_overlay_font_combo.addItem("(Default)", "")
+        _installed_fonts = (text_overlay_fonts.available_fonts()
+                            if text_overlay_fonts is not None else [])
+        for _fam in _installed_fonts:
+            self.text_overlay_font_combo.addItem(_fam, _fam)
+        _saved_font = str(self.settings.get("text_overlay_font", ""))
+        _font_idx = self.text_overlay_font_combo.findData(_saved_font)
+        if _font_idx < 0:
+            _font_idx = 0
+            self.settings["text_overlay_font"] = ""
+        self.text_overlay_font_combo.setCurrentIndex(_font_idx)
+        self.text_overlay_font_combo.currentIndexChanged.connect(
+            self._on_text_overlay_font_selected)
         font_row.addWidget(self.text_overlay_font_combo, 1)
         self.text_overlay_bold_cb = QCheckBox("Bold")
         self.text_overlay_bold_cb.setChecked(bool(
@@ -1406,6 +1651,20 @@ class AyecamQt(QMainWindow):
         self.text_overlay_shadow_cb.stateChanged.connect(
             self._on_text_overlay_shadow_changed)
         font_row.addWidget(self.text_overlay_shadow_cb)
+        align_row = QHBoxLayout()
+        align_row.addWidget(QLabel("Align:"))
+        self.text_overlay_align_combo = QComboBox()
+        for label, val in (("Left", "left"), ("Center", "center"), ("Right", "right")):
+            self.text_overlay_align_combo.addItem(label, val)
+        idx = self.text_overlay_align_combo.findData(
+            str(self.settings.get("text_overlay_align", "left")))
+        if idx >= 0:
+            self.text_overlay_align_combo.setCurrentIndex(idx)
+        self.text_overlay_align_combo.currentIndexChanged.connect(
+            self._on_text_overlay_align_changed)
+        align_row.addWidget(self.text_overlay_align_combo)
+        align_row.addStretch(1)
+        txt_lay.addLayout(align_row)
         txt_lay.addLayout(font_row)
 
         # Manual drag position: X/Y offset in frame pixels.
@@ -1444,6 +1703,14 @@ class AyecamQt(QMainWindow):
         bg_btn = QPushButton("Recapture Background")
         bg_btn.clicked.connect(self._request_bg_capture)
         bg_lay.addWidget(bg_btn)
+        _disappear_btn = QPushButton(f"{self.TOGGLE_LABELS['disappear']}: OFF")
+        _disappear_btn.setToolTip(
+            "Manually hide/show yourself using the captured background. "
+            "Independent of Add PNG.")
+        _disappear_btn.clicked.connect(
+            lambda _c=False: self._toggle_effect("disappear"))
+        bg_lay.addWidget(_disappear_btn)
+        self._toggle_buttons["disappear"] = _disappear_btn
         # Live preview of the captured background snapshot used as the plate
         # behind the person for Goku/Glitch and Transform PNG. Fixed-size
         # box so recapture never changes the panel width.
@@ -1888,12 +2155,21 @@ class AyecamQt(QMainWindow):
 
     def _toggle_effect(self, effect_name: str):
         """Toggle an effect on/off (button text syncs via the poll timer)."""
-        if effect_name not in self.loader.instances:
+        # Add PNG uses canonical name add_png in code but UI key is transform_png historically.
+        canonical = effect_name
+        if effect_name == "transform_png" and "add_png" in self.loader.instances:
+            canonical = "add_png"
+        if canonical not in self.loader.instances and effect_name not in self.loader.instances:
             self._log(f"Effect '{effect_name}' not found")
             return
-        new_state = not self.forced_effects.get(effect_name, False)
-        self.forced_effects[effect_name] = new_state
-        self._log(f"{effect_name}: {'ON' if new_state else 'OFF'}")
+        key = "transform_png" if effect_name in ("transform_png", "add_png") else effect_name
+        new_state = not self.forced_effects.get(key, False)
+        self.forced_effects[key] = new_state
+        if key == "transform_png":
+            self.forced_effects["add_png"] = new_state
+        self._log(f"{self.TOGGLE_LABELS.get(key, key)}: {'ON' if new_state else 'OFF'}")
+        if key == "disappear" and new_state and self.state.get("background") is None:
+            self._log("Disappear needs a captured background — click Recapture Background.")
 
     def _release_all_effects(self):
         for effect_name in list(self.forced_effects.keys()):
@@ -1952,10 +2228,11 @@ class AyecamQt(QMainWindow):
         return name[:limit - 3] + "..."
 
     def _refresh_image_previews(self):
-        """Repaint the overlay, transform PNG and background previews."""
+        """Refresh overlay preview and Add PNG list/selection preview."""
         def _show(label, caption, img, path, empty_text):
             if img is None:
-                label.clear()
+                label.setPixmap(QPixmap())
+                label.setText("No image")
                 caption.setText(empty_text)
                 return
             label.setPixmap(self._scaled_pixmap(img))
@@ -1965,9 +2242,20 @@ class AyecamQt(QMainWindow):
         _show(self.overlay_preview_label, self.overlay_caption,
               self._load_image_slot("face_overlay", "overlay_img"),
               self.overlay_path, "No overlay image selected")
-        _show(self.transform_preview_label, self.transform_caption,
-              self._load_image_slot("transform_png", "transform_img"),
-              self.transform_path, "No transform image selected")
+
+        selected = self._get_selected_add_png_item()
+        if selected is not None and selected.get("img") is not None:
+            _show(self.transform_preview_label, self.transform_caption,
+                  selected.get("img"), selected.get("path"), "No PNGs added")
+            n = len(getattr(self, "add_png_items", []))
+            self.transform_caption.setText(
+                f"Selected: {self._short_display_name(selected.get('path'))} "
+                f"({selected.get('img').shape[1]}x{selected.get('img').shape[0]})  |  {n} PNG(s)")
+        else:
+            self.transform_preview_label.setPixmap(QPixmap())
+            self.transform_preview_label.setText("No image")
+            self.transform_caption.setText("No PNGs added")
+        self._refresh_add_png_list_ui()
 
     def _load_image_slot(self, effect_name: str, attr: str):
         """Return the effect's current image slot, or None."""
@@ -1999,50 +2287,203 @@ class AyecamQt(QMainWindow):
         if path:
             self._set_overlay_image(path)
 
-    def _set_transform_image(self, path: str, source: str = ""):
-        """Set ONLY the Transform PNG character image.
+    # ------------------------------------------------------------------ Add PNG (multi)
+    def _get_add_png_effect(self):
+        return self.loader.instances.get("add_png") or self.loader.instances.get("transform_png")
 
-        Deliberately separate from ``_set_overlay_image`` above: the shared
-        overlay image drives Face Overlay / Full Overlay (``overlay_img``),
-        while this drives Transform PNG via its own ``transform_img`` slot.
-        Picking one never changes the other.
-        """
+    def _get_selected_add_png_item(self):
+        eff = self._get_add_png_effect()
+        item_id = getattr(self, "_selected_add_png_id", None)
+        if eff is None or not item_id or not hasattr(eff, "get_png"):
+            return None
+        return eff.get_png(item_id)
+
+    def _sync_add_png_settings(self):
+        """Persist current Add PNG list + per-PNG settings."""
+        eff = self._get_add_png_effect()
+        items = []
+        for meta in getattr(self, "add_png_items", []):
+            item_id = meta.get("id")
+            path = meta.get("path")
+            if not item_id or not path or eff is None or not hasattr(eff, "get_png"):
+                continue
+            it = eff.get_png(item_id)
+            if it is None:
+                continue
+            items.append({
+                "path": path,
+                "size_pct": int(round(float(it.get("size_scale", 1.0)) * 100)),
+                "anchor_mode": str(it.get("anchor_mode", "auto")),
+                "offset_x": int(round(float(it.get("manual_offset", (0, 0))[0]))),
+                "offset_y": int(round(float(it.get("manual_offset", (0, 0))[1]))),
+            })
+        self.settings["add_pngs"] = items
+        self._save_settings()
+
+    def _select_add_png(self, item_id):
+        self._selected_add_png_id = item_id
+        if hasattr(self, "state") and isinstance(self.state, dict):
+            self.state["selected_add_png_id"] = item_id
+        self._refresh_add_png_list_ui()
+        self._sync_add_png_controls_from_selection()
+
+    def _sync_add_png_controls_from_selection(self):
+        item = self._get_selected_add_png_item()
+        # block signals while syncing
+        widgets = [
+            getattr(self, "transform_size_slider", None),
+            getattr(self, "transform_size_spin", None),
+            getattr(self, "transform_offset_x_spin", None),
+            getattr(self, "transform_offset_y_spin", None),
+            getattr(self, "transform_anchor_combo", None),
+        ]
+        for w in widgets:
+            if w is not None:
+                w.blockSignals(True)
+        try:
+            if item is None:
+                if getattr(self, "transform_size_slider", None): self.transform_size_slider.setValue(100)
+                if getattr(self, "transform_size_spin", None): self.transform_size_spin.setValue(100)
+                if getattr(self, "transform_offset_x_spin", None): self.transform_offset_x_spin.setValue(0)
+                if getattr(self, "transform_offset_y_spin", None): self.transform_offset_y_spin.setValue(0)
+                if getattr(self, "transform_anchor_combo", None):
+                    idx = self.transform_anchor_combo.findData("auto")
+                    if idx >= 0: self.transform_anchor_combo.setCurrentIndex(idx)
+                if getattr(self, "transform_anchor_label", None):
+                    self.transform_anchor_label.setText("Anchor: no PNG added")
+                return
+            pct = max(10, min(300, int(round(float(item.get("size_scale", 1.0)) * 100))))
+            if getattr(self, "transform_size_slider", None): self.transform_size_slider.setValue(pct)
+            if getattr(self, "transform_size_spin", None): self.transform_size_spin.setValue(pct)
+            ox, oy = item.get("manual_offset", (0.0, 0.0))
+            if getattr(self, "transform_offset_x_spin", None): self.transform_offset_x_spin.setValue(int(round(float(ox))))
+            if getattr(self, "transform_offset_y_spin", None): self.transform_offset_y_spin.setValue(int(round(float(oy))))
+            mode = str(item.get("anchor_mode", "auto"))
+            if mode not in ("auto", "bottom", "middle", "none"): mode = "auto"
+            if getattr(self, "transform_anchor_combo", None):
+                idx = self.transform_anchor_combo.findData(mode)
+                if idx >= 0: self.transform_anchor_combo.setCurrentIndex(idx)
+            if getattr(self, "transform_anchor_label", None):
+                self.transform_anchor_label.setText(str(item.get("anchor_status") or "Anchor: ..."))
+        finally:
+            for w in widgets:
+                if w is not None:
+                    w.blockSignals(False)
+
+    def _refresh_add_png_list_ui(self):
+        container = getattr(self, "add_png_list_container", None)
+        layout = getattr(self, "add_png_list_layout", None)
+        if container is None or layout is None:
+            return
+        # clear
+        while layout.count():
+            child = layout.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.deleteLater()
+        eff = self._get_add_png_effect()
+        items = getattr(self, "add_png_items", [])
+        if not items:
+            empty = QLabel("No PNGs added yet.")
+            empty.setWordWrap(True)
+            layout.addWidget(empty)
+            return
+        for meta in items:
+            item_id = meta.get("id")
+            path = meta.get("path")
+            it = eff.get_png(item_id) if (eff is not None and hasattr(eff, "get_png")) else None
+            row = QFrame()
+            row_lay = QHBoxLayout(row)
+            row_lay.setContentsMargins(4, 4, 4, 4)
+            row_lay.setSpacing(8)
+
+            thumb = QLabel()
+            thumb.setFixedSize(48, 48)
+            thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            thumb.setStyleSheet("border: 1px solid #555; background: #111;")
+            img = it.get("img") if it else None
+            if img is not None:
+                pix = self._scaled_pixmap(img).scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                thumb.setPixmap(pix)
+            else:
+                thumb.setText("?")
+            row_lay.addWidget(thumb)
+
+            name_btn = QPushButton(self._short_display_name(path))
+            name_btn.setCheckable(True)
+            name_btn.setChecked(item_id == getattr(self, "_selected_add_png_id", None))
+            name_btn.clicked.connect(lambda _c=False, _id=item_id: self._select_add_png(_id))
+            name_btn.setMinimumWidth(120)
+            row_lay.addWidget(name_btn, 1)
+
+            trash_btn = QPushButton("🗑")
+            trash_btn.setToolTip("Remove this PNG")
+            trash_btn.setFixedWidth(36)
+            trash_btn.clicked.connect(lambda _c=False, _id=item_id: self._remove_add_png(_id))
+            row_lay.addWidget(trash_btn)
+
+            # highlight selected
+            if item_id == getattr(self, "_selected_add_png_id", None):
+                row.setStyleSheet("QFrame { border: 1px solid #888; }")
+            layout.addWidget(row)
+
+    def _remove_add_png(self, item_id):
+        eff = self._get_add_png_effect()
+        if eff is not None and hasattr(eff, "remove_png"):
+            eff.remove_png(item_id)
+        self.add_png_items = [m for m in getattr(self, "add_png_items", []) if m.get("id") != item_id]
+        if getattr(self, "_selected_add_png_id", None) == item_id:
+            self._selected_add_png_id = self.add_png_items[-1]["id"] if self.add_png_items else None
+            if hasattr(self, "state") and isinstance(self.state, dict):
+                self.state["selected_add_png_id"] = self._selected_add_png_id
+        self._sync_add_png_settings()
+        self._refresh_image_previews()
+        self._sync_add_png_controls_from_selection()
+        self._log("Removed Add PNG")
+
+    def _set_transform_image(self, path: str, source: str = ""):
+        """Add a PNG to the Add PNG list (multi-PNG)."""
         try:
             img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
             if img is None:
-                self._log(f"Failed to load transform image: {path}")
+                self._log(f"Failed to load PNG: {path}")
                 return
-            eff = self.loader.instances.get("transform_png")
-            if eff is not None:
-                eff.transform_img = img
-                # force a fresh silhouette placement on the next activation
-                if hasattr(eff, "_placement"):
-                    eff._placement = None
+            eff = self._get_add_png_effect()
+            if eff is None or not hasattr(eff, "add_png"):
+                self._log("Add PNG effect not available")
+                return
+            item_id = eff.add_png(path, img=img)
+            if not item_id:
+                self._log(f"Failed to add PNG: {path}")
+                return
+            # default per-PNG settings for newly added item
+            eff.set_size_scale(1.0, item_id=item_id)
+            eff.set_anchor_mode("auto", item_id=item_id)
+            eff.set_manual_offset(0, 0, item_id=item_id)
+            self.add_png_items.append({"id": item_id, "path": path})
+            self._selected_add_png_id = item_id
             self.transform_path = path
+            self._sync_add_png_settings()
             self._refresh_image_previews()
-            self._log(f"Transform image set{source}: {os.path.basename(path)}")
+            self._sync_add_png_controls_from_selection()
+            self._log(f"Added PNG{source}: {os.path.basename(path)}")
         except Exception as exc:
-            self._log(f"Error loading transform image: {exc}")
+            self._log(f"Error loading PNG: {exc}")
 
     def _pick_transform_image(self):
-        path, _filt = QFileDialog.getOpenFileName(
-            self, "Pick transform image", str(Path.home()),
+        paths, _filt = QFileDialog.getOpenFileNames(
+            self, "Add PNG images", str(Path.home()),
             "Transparent PNG (*.png);;Image files (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)")
-        if path:
+        for path in paths:
             self._set_transform_image(path)
 
     def _on_transform_size_changed(self, value):
-        """Apply the Transform PNG size multiplier (live + saved)."""
-        pct = max(50, min(300, int(value)))
-        self.settings["transform_size_percent"] = pct
-        self._save_settings()
-        eff = self.loader.instances.get("transform_png")
-        if eff is not None and hasattr(eff, "size_scale"):
-            eff.size_scale = pct / 100.0
-            # Recompute placement next frame so the change shows immediately.
-            if hasattr(eff, "_placement"):
-                eff._placement = None
-        # keep slider and spinbox in sync without recursing
+        """Apply selected Add PNG size multiplier (live + saved)."""
+        pct = max(10, min(300, int(value)))
+        eff = self._get_add_png_effect()
+        item_id = getattr(self, "_selected_add_png_id", None)
+        if eff is not None and item_id and hasattr(eff, "set_size_scale"):
+            eff.set_size_scale(pct / 100.0, item_id=item_id)
         slider = getattr(self, "transform_size_slider", None)
         spin = getattr(self, "transform_size_spin", None)
         for widget in (slider, spin):
@@ -2050,66 +2491,60 @@ class AyecamQt(QMainWindow):
                 widget.blockSignals(True)
                 widget.setValue(pct)
                 widget.blockSignals(False)
-        self._log(f"Transform PNG size set to {pct}%")
+        self._sync_add_png_settings()
+        if item_id:
+            self._log(f"Add PNG size set to {pct}%")
 
     def _on_transform_anchor_changed(self, index):
-        """Apply the manual Transform PNG anchor override (live + saved)."""
+        """Apply selected Add PNG anchor override (live + saved)."""
         combo = getattr(self, "transform_anchor_combo", None)
         if combo is None:
             return
         mode = combo.itemData(index) if 0 <= index < combo.count() else None
-        if mode not in ("auto", "bottom", "middle"):
+        if mode not in ("auto", "bottom", "middle", "none"):
             mode = "auto"
-        self.settings["transform_anchor_mode"] = mode
-        self._save_settings()
-        eff = self.loader.instances.get("transform_png")
-        if eff is not None and hasattr(eff, "anchor_mode"):
-            eff.anchor_mode = mode
-            # Recompute placement next frame so the change shows immediately.
-            if hasattr(eff, "_placement"):
-                eff._placement = None
-            # Show the override right away, even if the effect is idle.
-            if mode in ("bottom", "middle"):
-                eff._feet = mode
-                eff.anchor_status = f"Anchor: {mode} (manual override)"
-                label = getattr(self, "transform_anchor_label", None)
-                if label is not None:
-                    label.setText(eff.anchor_status)
-                self.state["transform_status"] = eff.anchor_status
-        self._log(f"Transform PNG anchor set to {mode}")
+        eff = self._get_add_png_effect()
+        item_id = getattr(self, "_selected_add_png_id", None)
+        if eff is not None and item_id and hasattr(eff, "set_anchor_mode"):
+            eff.set_anchor_mode(mode, item_id=item_id)
+            item = self._get_selected_add_png_item()
+            if item is not None:
+                if mode == "none":
+                    item["anchor_status"] = "Anchor: off (free placement — drag to move/resize)"
+                elif mode in ("bottom", "middle"):
+                    item["anchor_status"] = f"Anchor: {mode} (manual override)"
+                else:
+                    item["anchor_status"] = "Anchor: auto"
+                if getattr(self, "transform_anchor_label", None):
+                    self.transform_anchor_label.setText(item["anchor_status"])
+        self._sync_add_png_settings()
+        self._log(f"Add PNG anchor set to {mode}")
 
     def _on_transform_offset_changed(self, value):
-        """Apply a manual X/Y offset to the Transform PNG placement (live + saved)."""
-        eff = self.loader.instances.get("transform_png")
-        if eff is None or not hasattr(eff, "set_manual_offset"):
+        """Apply manual X/Y offset to selected Add PNG (live + saved)."""
+        eff = self._get_add_png_effect()
+        item_id = getattr(self, "_selected_add_png_id", None)
+        if eff is None or not item_id or not hasattr(eff, "set_manual_offset"):
             return
         x = int(self.transform_offset_x_spin.value())
         y = int(self.transform_offset_y_spin.value())
-        eff.set_manual_offset(x, y)
-        self.settings["transform_offset_x"] = x
-        self.settings["transform_offset_y"] = y
-        self._save_settings()
-        # Recompute placement next frame so dragging shows immediately.
-        if hasattr(eff, "_placement"):
-            eff._placement = None
+        eff.set_manual_offset(x, y, item_id=item_id)
+        self._sync_add_png_settings()
 
     def _on_transform_offset_reset(self):
-        """Reset the manual Transform PNG offset to (0, 0)."""
+        """Reset manual offset for selected Add PNG to (0, 0)."""
         self.transform_offset_x_spin.blockSignals(True)
         self.transform_offset_y_spin.blockSignals(True)
         self.transform_offset_x_spin.setValue(0)
         self.transform_offset_y_spin.setValue(0)
         self.transform_offset_x_spin.blockSignals(False)
         self.transform_offset_y_spin.blockSignals(False)
-        eff = self.loader.instances.get("transform_png")
-        if eff is not None and hasattr(eff, "set_manual_offset"):
-            eff.set_manual_offset(0.0, 0.0)
-            self.settings["transform_offset_x"] = 0
-            self.settings["transform_offset_y"] = 0
-            self._save_settings()
-            if hasattr(eff, "_placement"):
-                eff._placement = None
-        self._log("Transform PNG position reset to (0, 0)")
+        eff = self._get_add_png_effect()
+        item_id = getattr(self, "_selected_add_png_id", None)
+        if eff is not None and item_id and hasattr(eff, "set_manual_offset"):
+            eff.set_manual_offset(0.0, 0.0, item_id=item_id)
+            self._sync_add_png_settings()
+        self._log("Add PNG position reset to (0, 0)")
 
     # ------------------------------------------------------------------ Text Overlay handlers
 
@@ -2146,6 +2581,11 @@ class AyecamQt(QMainWindow):
         self.settings["text_overlay_color"] = list(self.text_overlay_color)
         self._save_settings()
 
+    def _on_text_overlay_font_selected(self, index):
+        """Map the installed-font dropdown selection to a font family name."""
+        family = self.text_overlay_font_combo.itemData(index)
+        self._on_text_overlay_font_changed(str(family) if family else "")
+
     def _on_text_overlay_font_changed(self, family):
         """Update the overlay font family live (saved to settings)."""
         eff = self.loader.instances.get("text_overlay")
@@ -2181,6 +2621,17 @@ class AyecamQt(QMainWindow):
         self.settings["text_overlay_shadow"] = shadow
         self._save_settings()
 
+    def _on_text_overlay_align_changed(self, index):
+        combo = getattr(self, "text_overlay_align_combo", None)
+        align = combo.itemData(index) if combo is not None and 0 <= index < combo.count() else None
+        if align not in ("left", "center", "right"):
+            align = "left"
+        eff = self.loader.instances.get("text_overlay")
+        if eff is not None and hasattr(eff, "set_align"):
+            eff.set_align(align)
+        self.settings["text_overlay_align"] = align
+        self._save_settings()
+
     def _on_text_overlay_offset_changed(self, value):
         """Apply a manual X/Y offset to the text overlay (live + saved)."""
         eff = self.loader.instances.get("text_overlay")
@@ -2209,94 +2660,316 @@ class AyecamQt(QMainWindow):
             self._save_settings()
         self._log("Text overlay position reset to (0, 0)")
 
-    # ------------------------------------------------------------------ drag to reposition Transform PNG on the live preview
-    def eventFilter(self, obj, event):
-        """Lets you drag an effect (Transform PNG / Text Overlay) on the
-        camera preview to place it wherever you want. The drag delta is
-        mapped from scaled preview pixels back to original frame pixels and
-        stored as the effect's manual offset, so it applies to both the
-        preview and the camera output.
+    # ------------------------------------------------------------------ drag to reposition effects on the live preview
+    def _preview_pos_to_frame_xy(self, pos):
+        """Map a QPointF in preview label coords to original frame coords (x,y) or None."""
+        label_size = self.preview_label.size()
+        fw, fh = getattr(self, "_last_frame_size", (0, 0))
+        if fw <= 0 or fh <= 0 or label_size.width() <= 0 or label_size.height() <= 0:
+            return None
+        scale = min(label_size.width() / fw, label_size.height() / fh)
+        if scale <= 0:
+            return None
+        disp_w = fw * scale
+        disp_h = fh * scale
+        off_x = (label_size.width() - disp_w) / 2.0
+        off_y = (label_size.height() - disp_h) / 2.0
+        x = (pos.x() - off_x) / scale
+        y = (pos.y() - off_y) / scale
+        if x < 0 or y < 0 or x > fw or y > fh:
+            return None
+        return (x, y)
 
-        Which effect gets dragged is decided by whichever of them is active
-        (forced on): Text Overlay wins when both are active since it draws
-        on top.
+    def _apply_text_overlay_geometry(self, x, y, size=None):
+        """Apply dragged text position/size to the effect, UI spins, and settings."""
+        eff = self.loader.instances.get("text_overlay")
+        if eff is None:
+            return
+        if size is not None:
+            size = max(4, min(512, int(size)))
+            eff.set_font_size(size)
+            self.settings["text_overlay_size"] = size
+            self.text_overlay_size_spin.blockSignals(True)
+            self.text_overlay_size_spin.setValue(size)
+            self.text_overlay_size_spin.blockSignals(False)
+        eff.set_position(x, y)
+        self.settings["text_overlay_pos_x"] = int(round(x))
+        self.settings["text_overlay_pos_y"] = int(round(y))
+        self.text_overlay_offset_x_spin.blockSignals(True)
+        self.text_overlay_offset_y_spin.blockSignals(True)
+        self.text_overlay_offset_x_spin.setValue(int(round(x)))
+        self.text_overlay_offset_y_spin.setValue(int(round(y)))
+        self.text_overlay_offset_x_spin.blockSignals(False)
+        self.text_overlay_offset_y_spin.blockSignals(False)
+        self._save_settings()
+
+    def eventFilter(self, obj, event):
+        """Drag/resize Add PNG items or move/resize Text Overlay on the preview.
+
+        - Trash badges on PNGs always win (remove just that PNG).
+        - The selected PNG's 4 corner handles resize that PNG (10%–300%).
+        - When text overlay is active, its 4 corner handles resize the text and
+          clicking inside the text box moves it.
+        - Otherwise the topmost Add PNG under the cursor is dragged (even while
+          the text overlay is active, as long as the click is outside its box).
+        - Dragging a PNG also selects it in the Add PNG panel.
         """
         if obj is self.preview_label:
             et = event.type()
             if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-                # Decide which effect to drag: text overlay first (topmost),
-                # then transform png.
-                eff_name = None
-                if bool(self.forced_effects.get("text_overlay", False)):
-                    eff = self.loader.instances.get("text_overlay")
-                    eff_name = "text_overlay"
-                elif bool(self.forced_effects.get("transform_png", False)):
-                    eff = self.loader.instances.get("transform_png")
-                    eff_name = "transform_png"
-                else:
-                    eff = None
-                if eff is None:
-                    return super().eventFilter(obj, event)
-                self._dragging_effect = eff_name
-                self._drag_start_label_pos = event.position()
-                self._drag_offset_start = (
-                    eff.pos_x if hasattr(eff, "pos_x") else eff.manual_offset[0],
-                    eff.pos_y if hasattr(eff, "pos_y") else eff.manual_offset[1],
-                )
-                self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
-                event.accept()
-                return True
-            elif et == QEvent.Type.MouseMove and self._dragging_effect is not None:
-                eff = self.loader.instances.get(self._dragging_effect)
-                if eff is None:
-                    self._dragging_effect = None
-                    self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
-                    return super().eventFilter(obj, event)
+                self._dragging_effect = None
+                self._drag_add_png_id = None
+                self._drag_text_corner = None
+
+                frame_pt = self._preview_pos_to_frame_xy(event.position())
+                if frame_pt is not None:
+                    fx, fy = frame_pt
+
+                    # Trash badge on top-left of a PNG removes just that PNG.
+                    for bx0, by0, bx1, by1, item_id in reversed(
+                            self.state.get("trash_badges", [])):
+                        if bx0 <= fx <= bx1 and by0 <= fy <= by1 and item_id:
+                            self._remove_add_png(item_id)
+                            event.accept()
+                            return True
+
+                    # Selected PNG corner handle -> resize that PNG.
+                    for hx0, hy0, hx1, hy1, corner, pid in self.state.get("png_handles", []):
+                        if hx0 <= fx <= hx1 and hy0 <= fy <= hy1 and pid:
+                            add_eff = self._get_add_png_effect()
+                            item = (add_eff.get_png(pid) if add_eff is not None
+                                    and hasattr(add_eff, "get_png") else None)
+                            if item is not None and item.get("placement"):
+                                p = item["placement"]
+                                self._dragging_effect = "add_png_resize"
+                                self._drag_add_png_id = pid
+                                self._drag_text_corner = corner
+                                self._drag_start_label_pos = event.position()
+                                self._drag_png_start_placement = (
+                                    float(p[0]), float(p[1]), float(p[2]), float(p[3]))
+                                self._drag_png_start_scale = float(item.get("size_scale", 1.0))
+                                off = item.get("manual_offset", (0.0, 0.0))
+                                self._drag_png_start_offset = (float(off[0]), float(off[1]))
+                                self._drag_png_anchor_point = item.get("_anchor_point")
+                                self._select_add_png(pid)
+                                self.preview_label.setCursor(
+                                    Qt.CursorShape.SizeFDiagCursor
+                                    if corner in ("tl", "br")
+                                    else Qt.CursorShape.SizeBDiagCursor)
+                                event.accept()
+                                return True
+
+                    # Text overlay corner handle -> resize text.
+                    if bool(self.forced_effects.get("text_overlay", False)):
+                        eff = self.loader.instances.get("text_overlay")
+                        if eff is not None:
+                            for hx0, hy0, hx1, hy1, corner in self.state.get("text_handles", []):
+                                if hx0 <= fx <= hx1 and hy0 <= fy <= hy1:
+                                    self._dragging_effect = "text_overlay_resize"
+                                    self._drag_text_corner = corner
+                                    self._drag_text_start_rect = (
+                                        getattr(eff, "text_rect", None)
+                                        or self.state.get("text_bbox"))
+                                    self._drag_text_start_size = int(getattr(eff, "font_size", 32))
+                                    self._drag_offset_start = (
+                                        float(getattr(eff, "pos_x", 0.0)),
+                                        float(getattr(eff, "pos_y", 0.0)))
+                                    self.preview_label.setCursor(
+                                        Qt.CursorShape.SizeFDiagCursor
+                                        if corner in ("tl", "br")
+                                        else Qt.CursorShape.SizeBDiagCursor)
+                                    event.accept()
+                                    return True
+
+                            # Inside the text box -> move text overlay.
+                            tb = self.state.get("text_bbox")
+                            if tb and tb[0] <= fx <= tb[2] and tb[1] <= fy <= tb[3]:
+                                self._dragging_effect = "text_overlay"
+                                self._drag_start_label_pos = event.position()
+                                self._drag_offset_start = (
+                                    float(getattr(eff, "pos_x", 0.0)),
+                                    float(getattr(eff, "pos_y", 0.0)))
+                                self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
+                                event.accept()
+                                return True
+
+                # Add PNG drag (specific PNG by hit test)
+                if bool(self.forced_effects.get("transform_png", False)) or bool(self.forced_effects.get("add_png", False)):
+                    eff = self._get_add_png_effect()
+                    if eff is not None and frame_pt is not None and hasattr(eff, "hit_test"):
+                        item_id = eff.hit_test(frame_pt[0], frame_pt[1])
+                        item = eff.get_png(item_id) if item_id and hasattr(eff, "get_png") else None
+                        if item is not None and item_id is not None:
+                            self._dragging_effect = "add_png"
+                            self._drag_add_png_id = item_id
+                            self._select_add_png(item_id)
+                            ox, oy = item.get("manual_offset", (0.0, 0.0))
+                            self._drag_start_label_pos = event.position()
+                            self._drag_offset_start = (float(ox), float(oy))
+                            self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
+                            event.accept()
+                            return True
+                return super().eventFilter(obj, event)
+
+            elif et == QEvent.Type.MouseMove:
                 cur = event.position()
+                label_size = self.preview_label.size()
+                fw, fh = getattr(self, "_last_frame_size", (0, 0))
+                scale = 0.0
+                if fw > 0 and fh > 0 and label_size.width() > 0 and label_size.height() > 0:
+                    scale = min(label_size.width() / fw, label_size.height() / fh)
+
+                if self._dragging_effect is None:
+                    # Cursor feedback over PNG/text handles and text box.
+                    if scale > 0:
+                        frame_pt = self._preview_pos_to_frame_xy(cur)
+                        if frame_pt is not None:
+                            fx, fy = frame_pt
+                            handle = next(
+                                (c for x0, y0, x1, y1, c, *_ in self.state.get("png_handles", [])
+                                 if x0 <= fx <= x1 and y0 <= fy <= y1), None)
+                            if handle is None:
+                                handle = next(
+                                    (c for x0, y0, x1, y1, c in self.state.get("text_handles", [])
+                                     if x0 <= fx <= x1 and y0 <= fy <= y1), None)
+                            if handle:
+                                self.preview_label.setCursor(
+                                    Qt.CursorShape.SizeFDiagCursor
+                                    if handle in ("tl", "br")
+                                    else Qt.CursorShape.SizeBDiagCursor)
+                            else:
+                                tb = self.state.get("text_bbox")
+                                if (self.forced_effects.get("text_overlay", False)
+                                        and tb and tb[0] <= fx <= tb[2] and tb[1] <= fy <= tb[3]):
+                                    self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
+                                else:
+                                    self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
+                    return super().eventFilter(obj, event)
+
                 start = self._drag_start_label_pos
                 dx_label = cur.x() - start.x()
                 dy_label = cur.y() - start.y()
-                # Map label-px delta back to original-frame px.
-                label_size = self.preview_label.size()
-                fw, fh = self._last_frame_size
-                if fw > 0 and fh > 0 and label_size.width() > 0 and label_size.height() > 0:
-                    scale = min(label_size.width() / fw, label_size.height() / fh)
-                    dx_frame = dx_label / scale if scale > 0 else 0.0
-                    dy_frame = dy_label / scale if scale > 0 else 0.0
-                else:
-                    dx_frame = dy_frame = 0.0
+                dx_frame = dx_label / scale if scale > 0 else 0.0
+                dy_frame = dy_label / scale if scale > 0 else 0.0
+
+                if self._dragging_effect == "add_png_resize":
+                    p0 = self._drag_png_start_placement
+                    corner = self._drag_text_corner
+                    item_id = getattr(self, "_drag_add_png_id", None)
+                    add_eff = self._get_add_png_effect()
+                    start_scale = float(self._drag_png_start_scale)
+                    if p0 and corner and item_id and add_eff is not None:
+                        tx0, ty0, tw0, th0 = p0
+                        start_w, start_h = max(1, tw0), max(1, th0)
+                        ax, ay = {"tl": (tx0 + tw0, ty0 + th0),
+                                  "tr": (tx0, ty0 + th0),
+                                  "bl": (tx0 + tw0, ty0),
+                                  "br": (tx0, ty0)}[corner]
+                        frame_pt = self._preview_pos_to_frame_xy(cur)
+                        if frame_pt is not None:
+                            s_w = abs(frame_pt[0] - ax) / start_w
+                            s_h = abs(frame_pt[1] - ay) / start_h
+                            raw_ratio = max(0.05, min(20.0, max(s_w, s_h)))
+                        else:
+                            raw_ratio = max(0.05, min(20.0, 1.0 + (dx_frame + dy_frame) /
+                                                      (start_w + start_h)))
+                        new_scale = max(0.10, min(3.0, start_scale * raw_ratio))
+                        ratio = new_scale / start_scale
+                        new_w, new_h = start_w * ratio, start_h * ratio
+                        if corner == "tl":
+                            ntx, nty = ax - new_w, ay - new_h
+                        elif corner == "tr":
+                            ntx, nty = ax, ay - new_h
+                        elif corner == "bl":
+                            ntx, nty = ax - new_w, ay
+                        else:
+                            ntx, nty = ax, ay
+                        # Auto placement scales around the item's anchor point;
+                        # compensate manual_offset so the opposite corner stays put.
+                        ap = self._drag_png_anchor_point or (tx0 + tw0 / 2.0, ty0 + th0 / 2.0)
+                        sox, soy = self._drag_png_start_offset
+                        auto_x = ap[0] + ((tx0 - sox) - ap[0]) * ratio
+                        auto_y = ap[1] + ((ty0 - soy) - ap[1]) * ratio
+                        new_ox, new_oy = ntx - auto_x, nty - auto_y
+                        add_eff.set_size_scale(new_scale, item_id=item_id)
+                        add_eff.set_manual_offset(new_ox, new_oy, item_id=item_id)
+                        pct = max(10, min(300, int(round(new_scale * 100))))
+                        for widget in (getattr(self, "transform_size_slider", None),
+                                       getattr(self, "transform_size_spin", None)):
+                            if widget is not None:
+                                widget.blockSignals(True)
+                                widget.setValue(pct)
+                                widget.blockSignals(False)
+                        for widget, val in ((getattr(self, "transform_offset_x_spin", None), new_ox),
+                                            (getattr(self, "transform_offset_y_spin", None), new_oy)):
+                            if widget is not None:
+                                widget.blockSignals(True)
+                                widget.setValue(int(round(val)))
+                                widget.blockSignals(False)
+                        self._sync_add_png_settings()
+                    event.accept()
+                    return True
+
+                if self._dragging_effect == "text_overlay_resize":
+                    start_rect = self._drag_text_start_rect
+                    start_size = self._drag_text_start_size
+                    corner = self._drag_text_corner
+                    if start_rect and corner:
+                        rx0, ry0, rx1, ry1 = start_rect
+                        start_w, start_h = max(1, rx1 - rx0), max(1, ry1 - ry0)
+                        ax, ay = {"tl": (rx1, ry1), "tr": (rx0, ry1),
+                                  "bl": (rx1, ry0), "br": (rx0, ry0)}[corner]
+                        frame_pt = self._preview_pos_to_frame_xy(cur)
+                        if frame_pt is not None:
+                            s_w = abs(frame_pt[0] - ax) / start_w
+                            s_h = abs(frame_pt[1] - ay) / start_h
+                            ratio = max(0.05, min(20.0, max(s_w, s_h)))
+                        else:
+                            ratio = max(0.05, min(20.0, 1.0 + (dx_frame + dy_frame) /
+                                                  (start_w + start_h)))
+                        new_size = max(4, min(512, int(round(start_size * ratio))))
+                        actual_ratio = new_size / float(start_size)
+                        new_w, new_h = start_w * actual_ratio, start_h * actual_ratio
+                        if corner == "tl":
+                            nx, ny = ax - new_w, ay - new_h
+                        elif corner == "tr":
+                            nx, ny = ax, ay - new_h
+                        elif corner == "bl":
+                            nx, ny = ax - new_w, ay
+                        else:
+                            nx, ny = ax, ay
+                        self._apply_text_overlay_geometry(nx, ny, size=new_size)
+                    event.accept()
+                    return True
+
                 new_x = self._drag_offset_start[0] + dx_frame
                 new_y = self._drag_offset_start[1] + dy_frame
-                if hasattr(eff, "set_position"):
-                    eff.set_position(new_x, new_y)
-                    self.settings["text_overlay_pos_x"] = int(new_x)
-                    self.settings["text_overlay_pos_y"] = int(new_y)
-                    # Keep spin boxes in sync (signals blocked so we don't recurse).
-                    self.text_overlay_offset_x_spin.blockSignals(True)
-                    self.text_overlay_offset_y_spin.blockSignals(True)
-                    self.text_overlay_offset_x_spin.setValue(int(new_x))
-                    self.text_overlay_offset_y_spin.setValue(int(new_y))
-                    self.text_overlay_offset_x_spin.blockSignals(False)
-                    self.text_overlay_offset_y_spin.blockSignals(False)
-                else:
-                    eff.set_manual_offset(new_x, new_y)
-                    self.settings["transform_offset_x"] = int(new_x)
-                    self.settings["transform_offset_y"] = int(new_y)
-                    self.transform_offset_x_spin.blockSignals(True)
-                    self.transform_offset_y_spin.blockSignals(True)
-                    self.transform_offset_x_spin.setValue(int(new_x))
-                    self.transform_offset_y_spin.setValue(int(new_y))
-                    self.transform_offset_x_spin.blockSignals(False)
-                    self.transform_offset_y_spin.blockSignals(False)
-                self._save_settings()
-                # Force re-capture on the next active frame so the new offset shows.
-                if hasattr(eff, "_placement"):
-                    eff._placement = None
+
+                if self._dragging_effect == "text_overlay":
+                    self._apply_text_overlay_geometry(new_x, new_y)
+                elif self._dragging_effect == "add_png":
+                    eff = self._get_add_png_effect()
+                    item_id = getattr(self, "_drag_add_png_id", None)
+                    if eff is not None and item_id and hasattr(eff, "set_manual_offset"):
+                        eff.set_manual_offset(new_x, new_y, item_id=item_id)
+                        # sync controls if dragging selected
+                        if item_id == getattr(self, "_selected_add_png_id", None):
+                            self.transform_offset_x_spin.blockSignals(True)
+                            self.transform_offset_y_spin.blockSignals(True)
+                            self.transform_offset_x_spin.setValue(int(new_x))
+                            self.transform_offset_y_spin.setValue(int(new_y))
+                            self.transform_offset_x_spin.blockSignals(False)
+                            self.transform_offset_y_spin.blockSignals(False)
+                        self._sync_add_png_settings()
                 event.accept()
                 return True
+
             elif et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
                 if self._dragging_effect is not None:
                     self._dragging_effect = None
+                    self._drag_add_png_id = None
+                    self._drag_text_corner = None
+                    self._drag_png_start_placement = None
                     self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
                     event.accept()
                     return True
@@ -2317,14 +2990,15 @@ class AyecamQt(QMainWindow):
         self._log(f"Face pixelate block size set to {size}")
 
     def _on_transform_fade_changed(self, value):
-        """Apply Transform PNG's own fade (independent of the overlays)."""
+        """Apply Add PNG fade (independent of shared overlays)."""
         val = max(0.0, float(value))
-        self.settings["transform_fade_seconds"] = val
+        self.settings["add_png_fade_seconds"] = val
+        self.settings["transform_fade_seconds"] = val  # keep legacy key in sync
         self._save_settings()
-        eff = self.loader.instances.get("transform_png")
+        eff = self._get_add_png_effect()
         if eff is not None and hasattr(eff, "fade_seconds"):
             eff.fade_seconds = val
-        self._log(f"Transform PNG fade seconds set to {val}")
+        self._log(f"Add PNG fade seconds set to {val}")
 
     def _set_fade(self, val: float, source: str = "studio"):
         val = max(0.0, float(val))
@@ -2478,7 +3152,7 @@ class AyecamQt(QMainWindow):
             text = st.get("transform_status") or ""
             if not text:
                 try:
-                    _tx = self.loader.instances.get("transform_png")
+                    _tx = self._get_add_png_effect()
                     text = getattr(_tx, "anchor_status", None) if _tx is not None else None
                 except Exception:
                     text = None
@@ -2488,6 +3162,8 @@ class AyecamQt(QMainWindow):
         # sync toggle button labels with forced_effects (also covers API toggles)
         for name, btn in self._toggle_buttons.items():
             on = bool(self.forced_effects.get(name, False))
+            if name == "transform_png":
+                on = on or bool(self.forced_effects.get("add_png", False))
             text = f"{self.TOGGLE_LABELS[name]}: {'ON' if on else 'OFF'}"
             if btn.text() != text:
                 btn.setText(text)
@@ -2571,6 +3247,8 @@ class AyecamQt(QMainWindow):
                     return
                 if path.startswith("/api/effect/"):
                     name = urllib.parse.unquote(path[len("/api/effect/"):]).strip("/")
+                    if name == "transform_png" and "add_png" in qt.loader.instances:
+                        name = "add_png"
                     if name not in qt.loader.instances:
                         self._send_json(404, {"error": f"unknown effect: {name}"})
                         return
@@ -2589,6 +3267,8 @@ class AyecamQt(QMainWindow):
                     if desired is None:
                         desired = not qt.forced_effects.get(name, False)
                     qt.forced_effects[name] = desired
+                    if name == "add_png":
+                        qt.forced_effects["transform_png"] = desired
                     qt.log_signal.emit(f"API effect {name}: {'ON' if desired else 'OFF'}")
                     self._send_json(200, {"effect": name, "active": bool(desired)})
                     return
