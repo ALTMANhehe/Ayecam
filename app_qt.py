@@ -5108,9 +5108,12 @@ class AyecamQt(QMainWindow):
   <div class='hint'>Ayecam live preview — use this URL in OBS Browser Source: <code>/viewer</code> (or <code>/video.mjpg</code>)</div>
 </div></body></html>"""
                     self._send_html(200, html)
-                elif path == "/video.mjpg":
-                    qt.api_signal.emit("GET /video.mjpg (stream)")
+                elif path in ("/video.mjpg", "/video.mjp", "/video", "/mjpg"):
+                    qt.api_signal.emit(f"GET {path} (stream)")
                     self._send_mjpeg()
+                elif path == "/favicon.ico":
+                    self.send_response(204)
+                    self.end_headers()
                 elif path == "/api/status":
                     self._send_json(200, {
                         "status": "ok",
