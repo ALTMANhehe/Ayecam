@@ -5062,7 +5062,9 @@ class AyecamQt(QMainWindow):
                 self.end_headers()
                 try:
                     while True:
-                        frame = qt.state.get("latest_output") or qt.state.get("latest_preview")
+                        frame = qt.state.get("latest_output")
+                        if frame is None:
+                            frame = qt.state.get("latest_preview")
                         if frame is None:
                             # no frame yet: send a tiny black placeholder occasionally
                             time.sleep(0.05)
