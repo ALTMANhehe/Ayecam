@@ -1090,6 +1090,9 @@ class AyecamWorker(QObject):
                 cam = None
                 st["vcam"] = None
 
+        # clean output for virtual camera / OBS browser viewer (no UI handles/badges)
+        out_clean = out.copy()
+
         # --- greenscreen selector preview (UI only) ---
         if st.get("selector_mode") == "greenscreen":
             preview_frame = _chromakey(
@@ -1098,6 +1101,7 @@ class AyecamWorker(QObject):
 
         with st["frame_lock"]:
             st["latest_preview"] = preview_frame
+            st["latest_output"] = out_clean
             st["frame_counter"] += 1
 
     @staticmethod
@@ -1441,6 +1445,7 @@ class AyecamQt(QMainWindow):
             "last_detected_gesture": None,
             "last_detected_time": 0.0,
             "latest_preview": None,
+            "latest_output": None,
             "trash_badges": [],
             "text_bbox": None,
             "text_handles": [],
@@ -5057,7 +5062,7 @@ class AyecamQt(QMainWindow):
                 self.end_headers()
                 try:
                     while True:
-                        frame = qt.state.get("latest_preview")
+                        frame = qt.state.get("latest_output") or qt.state.get("latest_preview")
                         if frame is None:
                             # no frame yet: send a tiny black placeholder occasionally
                             time.sleep(0.05)
