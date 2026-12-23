@@ -169,8 +169,17 @@ class AddPngEffect(Effect):
             if item is None:
                 self.manual_offset = off
                 return
+            old = item.get("manual_offset", (0.0, 0.0))
+            try:
+                old = (float(old[0]), float(old[1]))
+            except Exception:
+                old = (0.0, 0.0)
+            dx, dy = off[0] - old[0], off[1] - old[1]
             item["manual_offset"] = off
-            item["placement"] = None
+            p = item.get("placement")
+            if p and len(p) == 4 and (dx != 0.0 or dy != 0.0):
+                # Move current placement directly to avoid recompute flicker.
+                item["placement"] = (float(p[0]) + dx, float(p[1]) + dy, float(p[2]), float(p[3]))
             self._sync_compat_from_first_locked()
 
     def set_size_scale(self, scale, item_id=None):
@@ -183,6 +192,35 @@ class AddPngEffect(Effect):
             except (TypeError, ValueError):
                 return
             item["placement"] = None
+            self._sync_compat_from_first_locked()
+
+    def set_size_and_offset(self, scale, x, y, item_id=None, placement=None):
+        """Atomically update scale + manual offset to avoid drag/resize flicker."""
+        with self._lock:
+            item = self.get_png(item_id) if item_id else (self.pngs[0] if self.pngs else None)
+            if item is None:
+                return
+            try:
+                item["size_scale"] = max(0.10, min(3.0, float(scale)))
+            except (TypeError, ValueError):
+                pass
+            try:
+                item["manual_offset"] = (float(x), float(y))
+            except (TypeError, ValueError):
+                pass
+            if placement is not None and len(placement) == 4:
+                item["placement"] = tuple(float(v) for v in placement)
+            else:
+                mode = str(item.get("anchor_mode", "auto") or "auto").lower()
+                if mode == "none":
+                    img = self.get_trimmed(item)
+                    if img is not None:
+                        # Recompute from the known none-anchor formula (no person mask needed).
+                        item["placement"] = self._compute_placement(item, None, (1, 1), img.shape, alpha=None)
+                else:
+                    # Keep current placement during interactive drag; worker will
+                    # recompute on next normal capture/anchor change.
+                    pass
             self._sync_compat_from_first_locked()
 
     def set_anchor_mode(self, mode, item_id=None):
@@ -396,23 +434,58 @@ class AddPngEffect(Effect):
         cur_x = int(round(center_x - cur_w / 2.0))
         cur_y = int(round(center_y - cur_h / 2.0))
 
-        resized = cv2.resize(img, (cur_w, cur_h), interpolation=cv2.INTER_AREA)
         x0, y0 = max(0, cur_x), max(0, cur_y)
         x1, y1 = min(frame_w, cur_x + cur_w), min(frame_h, cur_y + cur_h)
         if x1 <= x0 or y1 <= y0:
             return base
-        src_x0, src_y0 = x0 - cur_x, y0 - cur_y
-        src = resized[src_y0:src_y0 + (y1 - y0), src_x0:src_x0 + (x1 - x0)]
+
+        # Resize only the visible slice (huge win when image is partly/mostly offscreen).
+        src_x0 = max(0, x0 - cur_x)
+        src_y0 = max(0, y0 - cur_y)
+        src_x1 = src_x0 + (x1 - x0)
+        src_y1 = src_y0 + (y1 - y0)
+        scale_x = img.shape[1] / float(cur_w)
+        scale_y = img.shape[0] / float(cur_h)
+        ix0 = max(0, int(np.floor(src_x0 * scale_x)))
+        iy0 = max(0, int(np.floor(src_y0 * scale_y)))
+        ix1 = min(img.shape[1], int(np.ceil(src_x1 * scale_x)))
+        iy1 = min(img.shape[0], int(np.ceil(src_y1 * scale_y)))
+        if ix1 <= ix0 or iy1 <= iy0:
+            return base
+        src_img = img[iy0:iy1, ix0:ix1]
+        dst_w = max(1, x1 - x0)
+        dst_h = max(1, y1 - y0)
+        interp = cv2.INTER_AREA if (dst_w * dst_h) < (src_img.shape[0] * src_img.shape[1]) else cv2.INTER_LINEAR
+        src = cv2.resize(src_img, (dst_w, dst_h), interpolation=interp)
+
+        roi = base[y0:y1, x0:x1].astype(np.float32)
         if src.shape[2] == 4:
             a = (src[:, :, 3].astype(np.float32) / 255.0) * alpha
-            a = np.stack([a] * 3, axis=-1)
+            if a.ndim == 2:
+                a = a[..., None]
+            # Fast path: fully opaque/transparent pixels avoid per-pixel blend math.
+            if alpha >= 0.999 and float(a.min()) >= 0.999:
+                base[y0:y1, x0:x1] = src[:, :, :3]
+                return base
+            mask = a > 0.001
+            if not np.any(mask):
+                return base
+            if np.all(mask):
+                patch = src[:, :, :3].astype(np.float32)
+                base[y0:y1, x0:x1] = (patch * a + roi * (1.0 - a)).astype(np.uint8)
+                return base
+            # Blend only where alpha is present.
+            mask2 = mask[..., 0]
             patch = src[:, :, :3].astype(np.float32)
+            blended = (patch[mask2] * a[mask2] + roi[mask2] * (1.0 - a[mask2]))
+            roi[mask2] = blended
+            base[y0:y1, x0:x1] = roi.astype(np.uint8)
         else:
-            a = np.full(src.shape[:2] + (1,), alpha, dtype=np.float32)
-            a = np.repeat(a, 3, axis=2)
-            patch = src[:, :, :3].astype(np.float32)
-        roi = base[y0:y1, x0:x1].astype(np.float32)
-        base[y0:y1, x0:x1] = (patch * a + roi * (1.0 - a)).astype(np.uint8)
+            if alpha >= 0.999:
+                base[y0:y1, x0:x1] = src[:, :, :3]
+            else:
+                patch = src[:, :, :3].astype(np.float32)
+                base[y0:y1, x0:x1] = (patch * alpha + roi * (1.0 - alpha)).astype(np.uint8)
         return base
 
     # -------------------------------------------------------------- hit test

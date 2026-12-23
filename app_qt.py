@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ayecam — Webcam Effects Studio (PyQt6)
 
-Full Qt port of the Tkinter studio in ``app.py``: same MediaPipe worker,
+Qt desktop studio: MediaPipe worker,
 gesture bindings, effects, background capture and virtual-camera output,
 plus soundboard / sound-trigger assignments, a small HTTP API and settings.
 
@@ -33,7 +33,6 @@ import threading
 import json
 import copy
 from pathlib import Path
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import urllib.parse
 
 import platform_layer
@@ -75,13 +74,16 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect
 from PyQt6 import sip
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import app as backend
-from app import (
-    HERE, EFFECTS_DIR, GESTURES_FILE, BUILT_IN_GESTURES, TRIGGER_MODES,
+from app_config import (
+    HERE, WRITABLE_DIR as _CFG_WRITABLE_DIR, EFFECTS_DIR, GESTURES_FILE,
+    BUILT_IN_GESTURES, TRIGGER_MODES,
     MODEL_HAND, MODEL_SEG, MODEL_FACE,
     GESTURE_HOLD_SECONDS, GESTURE_RELEASE_SECONDS,
     BG_COUNTDOWN_SECONDS, BG_CAPTURE_FRAMES,
-    load_bindings, save_bindings, EffectLoader, _Gate,
+)
+from effects_loader import EffectLoader
+from gestures import (
+    load_bindings, save_bindings, _Gate,
     classify_gesture, hands_touch_at_chest, joined_palms, fingers_on_forehead,
 )
 
@@ -93,341 +95,19 @@ except Exception:  # pragma: no cover - font dropdown falls back to "(Default)"
     text_overlay_fonts = None
 
 # Writable on Windows packaged builds; same folder on normal runs.
-WRITABLE_DIR = getattr(backend, "WRITABLE_DIR", HERE)
+WRITABLE_DIR = _CFG_WRITABLE_DIR
 SOUNDS_FILE = os.path.join(WRITABLE_DIR, "sounds.json")
 SETTINGS_FILE = os.path.join(WRITABLE_DIR, "settings.json")
 PRESETS_FILE = os.path.join(WRITABLE_DIR, "presets.json")
 API_PORT = 8765
 ALERT_SOUND = os.path.join(HERE, "sounds", "alert-6-by-vj.mp3")
 
-NOCTALIA_QSS = """
-QMainWindow { background: #1a1a2e; color: #e0e0ff; }
-QWidget { background: #1a1a2e; color: #e0e0ff; }
-QLabel { color: #e0e0ff; }
-QPushButton {
-    background: #2a2a3e; color: #e0e0ff;
-    border: 1px solid #4a4a6a; border-radius: 8px;
-    padding: 4px 8px;
-}
-QPushButton:hover { background: #3a3a4e; }
-QPushButton:pressed { background: #1a1a2e; }
-QPushButton:disabled { background: #1a1a2e; color: #555; }
-QPushButton:checked { background: #e0e0ff; color: #111114; }
-QTabWidget { border: none; }
-QTabWidget::pane { border: none; top: 0px; }
-QTabBar { background: transparent; border: none; }
-QTabBar::tab {
-    background: #2a2a3e; color: #e0e0ff;
-    min-width: 54px;
-    min-height: 24px;
-    padding: 3px 10px;
-    margin-right: 4px;
-    border: none;
-    border-radius: 12px;
-}
-QTabBar::tab:hover { background: #3a3a4e; }
-QTabBar::tab:selected { background: #e0e0ff; color: #111114; }
-QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {
-    background: #2a2a3e; color: #e0e0ff;
-    border: 1px solid #4a4a6a; border-radius: 6px; padding: 4px;
-}
-QComboBox::drop-down { border: none; }
-QHeaderView::section {
-    background: #2a2a3e; color: #e0e0ff;
-    padding: 4px; border: 1px solid #4a4a6a;
-}
-QTableWidget::item:selected { background: #3a3a4e; }
-QFrame { background: #2a2a3e; border: 1px solid #4a4a6a; border-radius: 8px; }
-QScrollArea { background: #1a1a2e; border: none; }
-QCheckBox { spacing: 6px; }
-QCheckBox::indicator {
-    background: #2a2a3e; border: 1px solid #4a4a6a; border-radius: 3px;
-    width: 14px; height: 14px;
-}
-QCheckBox::indicator:checked { background: #e0e0ff; }
-QSlider::groove:horizontal { height: 4px; background: #4a4a6a; border-radius: 2px; }
-QSlider::handle:horizontal {
-    background: #e0e0ff; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
-}
-QScrollBar:vertical { background: #1a1a2e; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #4a4a6a; border-radius: 5px; min-height: 24px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-"""
+from ui_themes import (
+    BLUE_QSS, CHRISTMAS_DARK_QSS, CLASSIC_QSS_PATCH, DEFAULT_CUSTOM_COLORS,
+    MONOCHROME_QSS, NOCTALIA_QSS, THEMES, _build_custom_qss, _contrast_text,
+    _normalize_hex_color,
+)
 
-MONOCHROME_QSS = """
-QMainWindow { background: #0a0a0a; color: #e0e0e0; }
-QWidget { background: #0a0a0a; color: #e0e0e0; }
-QLabel { color: #e0e0e0; }
-QPushButton {
-    background: #1a1a1a; color: #e0e0e0;
-    border: 1px solid #333333; border-radius: 8px;
-    padding: 4px 8px;
-}
-QPushButton:hover { background: #2a2a2a; }
-QPushButton:pressed { background: #000000; }
-QPushButton:disabled { background: #0a0a0a; color: #555; }
-QPushButton:checked { background: #ffffff; color: #111114; }
-QTabWidget { border: none; }
-QTabWidget::pane { border: none; top: 0px; }
-QTabBar { background: transparent; border: none; }
-QTabBar::tab {
-    background: #1a1a1a; color: #e0e0e0;
-    min-width: 54px;
-    min-height: 24px;
-    padding: 3px 10px;
-    margin-right: 4px;
-    border: none;
-    border-radius: 12px;
-}
-QTabBar::tab:hover { background: #2a2a2a; }
-QTabBar::tab:selected { background: #ffffff; color: #111114; }
-QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {
-    background: #1a1a1a; color: #e0e0e0;
-    border: 1px solid #333333; border-radius: 6px; padding: 4px;
-}
-QComboBox::drop-down { border: none; }
-QHeaderView::section {
-    background: #1a1a1a; color: #e0e0e0;
-    padding: 4px; border: 1px solid #333333;
-}
-QTableWidget::item:selected { background: #2a2a2a; }
-QFrame { background: #1a1a1a; border: 1px solid #333333; border-radius: 8px; }
-QScrollArea { background: #0a0a0a; border: none; }
-QCheckBox { spacing: 6px; }
-QCheckBox::indicator {
-    background: #1a1a1a; border: 1px solid #333333; border-radius: 3px;
-    width: 14px; height: 14px;
-}
-QCheckBox::indicator:checked { background: #ffffff; }
-QSlider::groove:horizontal { height: 4px; background: #333333; border-radius: 2px; }
-QSlider::handle:horizontal {
-    background: #ffffff; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
-}
-QScrollBar:vertical { background: #0a0a0a; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #333333; border-radius: 5px; min-height: 24px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-"""
-
-CHRISTMAS_DARK_QSS = """
-QMainWindow { background: #120d0d; color: #f2e9e4; }
-QWidget { background: #120d0d; color: #f2e9e4; }
-QLabel { color: #f2e9e4; }
-QPushButton {
-    background: #2a1717; color: #f2e9e4;
-    border: 1px solid #6b3a3a; border-radius: 8px;
-    padding: 4px 8px;
-}
-QPushButton:hover { background: #3a1f1f; }
-QPushButton:pressed { background: #120d0d; }
-QPushButton:disabled { background: #120d0d; color: #6a5a5a; }
-QPushButton:checked { background: #2f7d4a; color: #f7fff9; border: 1px solid #7fd09a; }
-QTabWidget { border: none; }
-QTabWidget::pane { border: none; top: 0px; }
-QTabBar { background: transparent; border: none; }
-QTabBar::tab {
-    background: #2a1717; color: #f2e9e4;
-    min-width: 54px;
-    min-height: 24px;
-    padding: 3px 10px;
-    margin-right: 4px;
-    border: none;
-    border-radius: 12px;
-}
-QTabBar::tab:hover { background: #3a1f1f; }
-QTabBar::tab:selected { background: #b33a3a; color: #fff7f7; }
-QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {
-    background: #221313; color: #f2e9e4;
-    border: 1px solid #6b3a3a; border-radius: 6px; padding: 4px;
-}
-QComboBox::drop-down { border: none; }
-QHeaderView::section {
-    background: #2a1717; color: #f2e9e4;
-    padding: 4px; border: 1px solid #6b3a3a;
-}
-QTableWidget::item:selected { background: #3a1f1f; }
-QFrame { background: #1d1212; border: 1px solid #5a3333; border-radius: 8px; }
-QScrollArea { background: #120d0d; border: none; }
-QCheckBox { spacing: 6px; }
-QCheckBox::indicator {
-    background: #221313; border: 1px solid #6b3a3a; border-radius: 3px;
-    width: 14px; height: 14px;
-}
-QCheckBox::indicator:checked { background: #2f7d4a; }
-QSlider::groove:horizontal { height: 4px; background: #5a3333; border-radius: 2px; }
-QSlider::handle:horizontal {
-    background: #d9b26a; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
-}
-QScrollBar:vertical { background: #120d0d; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #6b3a3a; border-radius: 5px; min-height: 24px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-"""
-
-BLUE_QSS = """
-QMainWindow { background: #0f1724; color: #e6f0ff; }
-QWidget { background: #0f1724; color: #e6f0ff; }
-QLabel { color: #e6f0ff; }
-QPushButton {
-    background: #18263a; color: #e6f0ff;
-    border: 1px solid #3a5f8f; border-radius: 8px;
-    padding: 4px 8px;
-}
-QPushButton:hover { background: #223754; }
-QPushButton:pressed { background: #0f1724; }
-QPushButton:disabled { background: #0f1724; color: #667a96; }
-QPushButton:checked { background: #4da3ff; color: #07111f; border: 1px solid #7ec0ff; }
-QTabWidget { border: none; }
-QTabWidget::pane { border: none; top: 0px; }
-QTabBar { background: transparent; border: none; }
-QTabBar::tab {
-    background: #18263a; color: #e6f0ff;
-    min-width: 54px;
-    min-height: 24px;
-    padding: 3px 10px;
-    margin-right: 4px;
-    border: none;
-    border-radius: 12px;
-}
-QTabBar::tab:hover { background: #223754; }
-QTabBar::tab:selected { background: #4da3ff; color: #07111f; }
-QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {
-    background: #162235; color: #e6f0ff;
-    border: 1px solid #3a5f8f; border-radius: 6px; padding: 4px;
-}
-QComboBox::drop-down { border: none; }
-QHeaderView::section {
-    background: #18263a; color: #e6f0ff;
-    padding: 4px; border: 1px solid #3a5f8f;
-}
-QTableWidget::item:selected { background: #223754; }
-QFrame { background: #162235; border: 1px solid #34547f; border-radius: 8px; }
-QScrollArea { background: #0f1724; border: none; }
-QCheckBox { spacing: 6px; }
-QCheckBox::indicator {
-    background: #162235; border: 1px solid #3a5f8f; border-radius: 3px;
-    width: 14px; height: 14px;
-}
-QCheckBox::indicator:checked { background: #4da3ff; }
-QSlider::groove:horizontal { height: 4px; background: #34547f; border-radius: 2px; }
-QSlider::handle:horizontal {
-    background: #8fd0ff; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
-}
-QScrollBar:vertical { background: #0f1724; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #3a5f8f; border-radius: 5px; min-height: 24px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-"""
-
-CLASSIC_QSS_PATCH = """
-/* OG button/tab sizing for Classic UI mode */
-QPushButton { padding: 8px 16px; }
-QTabBar::tab { min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border-radius: 15px; font-size: 10px; }
-"""
-
-DEFAULT_CUSTOM_COLORS = {
-    "bg": "#0a0a0a",
-    "surface": "#1a1a1a",
-    "text": "#e0e0e0",
-    "accent": "#ffffff",
-    "border": "#333333",
-}
-
-
-def _normalize_hex_color(value, fallback):
-    try:
-        c = QColor(str(value))
-        if c.isValid():
-            return c.name()
-    except Exception:
-        pass
-    return fallback
-
-
-def _mix_hex(a, b, t):
-    ca, cb = QColor(a), QColor(b)
-    t = max(0.0, min(1.0, float(t)))
-    r = round(ca.red() * (1 - t) + cb.red() * t)
-    g = round(ca.green() * (1 - t) + cb.green() * t)
-    bch = round(ca.blue() * (1 - t) + cb.blue() * t)
-    return QColor(r, g, bch).name()
-
-
-def _contrast_text(color):
-    c = QColor(color)
-    lum = (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) / 255.0
-    return "#111111" if lum > 0.6 else "#f5f5f5"
-
-
-def _build_custom_qss(colors):
-    c = {k: _normalize_hex_color(colors.get(k), v) for k, v in DEFAULT_CUSTOM_COLORS.items()}
-    bg = c["bg"]
-    surface = c["surface"]
-    text = c["text"]
-    accent = c["accent"]
-    border = c["border"]
-    hover = _mix_hex(surface, accent, 0.18)
-    pressed = _mix_hex(bg, "#000000", 0.35)
-    selected = _mix_hex(surface, accent, 0.28)
-    accent_text = _contrast_text(accent)
-    muted = _mix_hex(text, bg, 0.55)
-    groove = _mix_hex(border, bg, 0.25)
-    return f"""
-QMainWindow {{ background: {bg}; color: {text}; }}
-QWidget {{ background: {bg}; color: {text}; }}
-QLabel {{ color: {text}; }}
-QPushButton {{
-    background: {surface}; color: {text};
-    border: 1px solid {border}; border-radius: 8px;
-    padding: 4px 8px;
-}}
-QPushButton:hover {{ background: {hover}; }}
-QPushButton:pressed {{ background: {pressed}; }}
-QPushButton:disabled {{ background: {bg}; color: {muted}; }}
-QPushButton:checked {{ background: {accent}; color: {accent_text}; border: 1px solid {accent}; }}
-QTabWidget {{ border: none; }}
-QTabWidget::pane {{ border: none; top: 0px; }}
-QTabBar {{ background: transparent; border: none; }}
-QTabBar::tab {{
-    background: {surface}; color: {text};
-    min-width: 54px; min-height: 24px;
-    padding: 3px 10px; margin-right: 4px;
-    border: none; border-radius: 12px;
-}}
-QTabBar::tab:hover {{ background: {hover}; }}
-QTabBar::tab:selected {{ background: {accent}; color: {accent_text}; }}
-QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {{
-    background: {surface}; color: {text};
-    border: 1px solid {border}; border-radius: 6px; padding: 4px;
-}}
-QComboBox::drop-down {{ border: none; }}
-QHeaderView::section {{
-    background: {surface}; color: {text};
-    padding: 4px; border: 1px solid {border};
-}}
-QTableWidget::item:selected {{ background: {selected}; }}
-QFrame {{ background: {surface}; border: 1px solid {border}; border-radius: 8px; }}
-QScrollArea {{ background: {bg}; border: none; }}
-QCheckBox {{ spacing: 6px; }}
-QCheckBox::indicator {{
-    background: {surface}; border: 1px solid {border}; border-radius: 3px;
-    width: 14px; height: 14px;
-}}
-QCheckBox::indicator:checked {{ background: {accent}; }}
-QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
-QSlider::handle:horizontal {{
-    background: {accent}; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
-}}
-QScrollBar:vertical {{ background: {bg}; width: 10px; margin: 0; }}
-QScrollBar::handle:vertical {{ background: {border}; border-radius: 5px; min-height: 24px; }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-"""
-
-
-THEMES = {
-    "Monochrome": MONOCHROME_QSS,
-    "Noctalia": NOCTALIA_QSS,
-    "Christmas Dark": CHRISTMAS_DARK_QSS,
-    "Blue": BLUE_QSS,
-    "Custom": None,  # built from settings["custom_theme"]
-}
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -885,7 +565,7 @@ class AyecamWorker(QObject):
         except Exception:
             pass
 
-        # --- gesture debounce / toggle logic (identical to app.py) ---
+        # --- gesture debounce / toggle logic ---
         for gesture in gesture_list:
             s = gesture_state[gesture]
             detected = (detected_gesture == gesture)
@@ -4009,7 +3689,7 @@ class AyecamQt(QMainWindow):
             return None
         return eff.get_png(item_id)
 
-    def _sync_add_png_settings(self):
+    def _sync_add_png_settings(self, persist=True):
         """Persist current Add PNG list + per-PNG settings."""
         eff = self._get_add_png_effect()
         items = []
@@ -4029,7 +3709,8 @@ class AyecamQt(QMainWindow):
                 "offset_y": int(round(float(it.get("manual_offset", (0, 0))[1]))),
             })
         self.settings["add_pngs"] = items
-        self._save_settings()
+        if persist:
+            self._save_settings()
 
     def _select_add_png(self, item_id):
         self._selected_add_png_id = item_id
@@ -4390,6 +4071,9 @@ class AyecamQt(QMainWindow):
         y = (pos.y() - off_y) / scale
         if x < 0 or y < 0 or x > fw or y > fh:
             return None
+        # Preview may be mirrored for display; map back to frame coordinates.
+        if getattr(self, "_preview_mirrored", False):
+            x = (fw - 1) - x
         return (x, y)
 
     def _apply_text_overlay_geometry(self, x, y, size=None):
@@ -4519,6 +4203,10 @@ class AyecamQt(QMainWindow):
                             ox, oy = item.get("manual_offset", (0.0, 0.0))
                             self._drag_start_label_pos = event.position()
                             self._drag_offset_start = (float(ox), float(oy))
+                            p = item.get("placement")
+                            self._drag_png_start_placement = (
+                                (float(p[0]), float(p[1]), float(p[2]), float(p[3])) if p and len(p) == 4 else None
+                            )
                             self.preview_label.setCursor(Qt.CursorShape.SizeAllCursor)
                             event.accept()
                             return True
@@ -4564,6 +4252,10 @@ class AyecamQt(QMainWindow):
                 dy_label = cur.y() - start.y()
                 dx_frame = dx_label / scale if scale > 0 else 0.0
                 dy_frame = dy_label / scale if scale > 0 else 0.0
+                # Preview display may be horizontally mirrored; invert X delta so
+                # dragging follows the cursor in frame coordinates.
+                if getattr(self, "_preview_mirrored", False):
+                    dx_frame = -dx_frame
 
                 if self._dragging_effect == "add_png_resize":
                     p0 = self._drag_png_start_placement
@@ -4604,8 +4296,15 @@ class AyecamQt(QMainWindow):
                         auto_x = ap[0] + ((tx0 - sox) - ap[0]) * ratio
                         auto_y = ap[1] + ((ty0 - soy) - ap[1]) * ratio
                         new_ox, new_oy = ntx - auto_x, nty - auto_y
-                        add_eff.set_size_scale(new_scale, item_id=item_id)
-                        add_eff.set_manual_offset(new_ox, new_oy, item_id=item_id)
+                        new_placement = (ntx, nty, new_w, new_h)
+                        if hasattr(add_eff, "set_size_and_offset"):
+                            try:
+                                add_eff.set_size_and_offset(new_scale, new_ox, new_oy, item_id=item_id, placement=new_placement)
+                            except TypeError:
+                                add_eff.set_size_and_offset(new_scale, new_ox, new_oy, item_id=item_id)
+                        else:
+                            add_eff.set_size_scale(new_scale, item_id=item_id)
+                            add_eff.set_manual_offset(new_ox, new_oy, item_id=item_id)
                         pct = max(10, min(300, int(round(new_scale * 100))))
                         for widget in (getattr(self, "transform_size_slider", None),
                                        getattr(self, "transform_size_spin", None)):
@@ -4619,7 +4318,7 @@ class AyecamQt(QMainWindow):
                                 widget.blockSignals(True)
                                 widget.setValue(int(round(val)))
                                 widget.blockSignals(False)
-                        self._sync_add_png_settings()
+                        self._sync_add_png_settings(persist=False)
                     event.accept()
                     return True
 
@@ -4664,7 +4363,19 @@ class AyecamQt(QMainWindow):
                     eff = self._get_add_png_effect()
                     item_id = getattr(self, "_drag_add_png_id", None)
                     if eff is not None and item_id and hasattr(eff, "set_manual_offset"):
-                        eff.set_manual_offset(new_x, new_y, item_id=item_id)
+                        item = eff.get_png(item_id) if hasattr(eff, "get_png") else None
+                        base_p = getattr(self, "_drag_png_start_placement", None)
+                        if (item is not None and base_p and len(base_p) == 4
+                                and hasattr(eff, "set_size_and_offset")):
+                            new_placement = (float(base_p[0]) + dx_frame, float(base_p[1]) + dy_frame,
+                                             float(base_p[2]), float(base_p[3]))
+                            try:
+                                eff.set_size_and_offset(item.get("size_scale", 1.0), new_x, new_y,
+                                                        item_id=item_id, placement=new_placement)
+                            except TypeError:
+                                eff.set_manual_offset(new_x, new_y, item_id=item_id)
+                        else:
+                            eff.set_manual_offset(new_x, new_y, item_id=item_id)
                         # sync controls if dragging selected
                         if item_id == getattr(self, "_selected_add_png_id", None):
                             self.transform_offset_x_spin.blockSignals(True)
@@ -4673,17 +4384,20 @@ class AyecamQt(QMainWindow):
                             self.transform_offset_y_spin.setValue(int(new_y))
                             self.transform_offset_x_spin.blockSignals(False)
                             self.transform_offset_y_spin.blockSignals(False)
-                        self._sync_add_png_settings()
+                        self._sync_add_png_settings(persist=False)
                 event.accept()
                 return True
 
             elif et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
                 if self._dragging_effect is not None:
+                    was_png_drag = self._dragging_effect in ("add_png", "add_png_resize")
                     self._dragging_effect = None
                     self._drag_add_png_id = None
                     self._drag_text_corner = None
                     self._drag_png_start_placement = None
                     self.preview_label.setCursor(Qt.CursorShape.ArrowCursor)
+                    if was_png_drag:
+                        self._sync_add_png_settings(persist=True)
                     event.accept()
                     return True
         return super().eventFilter(obj, event)
@@ -5021,190 +4735,8 @@ class AyecamQt(QMainWindow):
     # ------------------------------------------------------------------ HTTP API
 
     def start_http_api(self):
-        qt = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def _send_json(self, code, obj):
-                body = json.dumps(obj).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _send_text(self, code, text):
-                body = text.encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _send_html(self, code, html):
-                body = html.encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _send_mjpeg(self):
-                boundary = b"--frame"
-                self.send_response(200)
-                self.send_header("Age", "0")
-                self.send_header("Cache-Control", "no-cache, private")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.end_headers()
-                try:
-                    while True:
-                        frame = qt.state.get("latest_output")
-                        if frame is None:
-                            frame = qt.state.get("latest_preview")
-                        if frame is None:
-                            # no frame yet: send a tiny black placeholder occasionally
-                            time.sleep(0.05)
-                            continue
-                        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-                        if not ok:
-                            time.sleep(0.05)
-                            continue
-                        jpg = buf.tobytes()
-                        self.wfile.write(boundary + b"\r\n")
-                        self.wfile.write(b"Content-Type: image/jpeg\r\n")
-                        self.wfile.write(f"Content-Length: {len(jpg)}\r\n\r\n".encode())
-                        self.wfile.write(jpg)
-                        self.wfile.write(b"\r\n")
-                        self.wfile.flush()
-                        time.sleep(1.0 / 30.0)
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
-                    return
-                except Exception:
-                    return
-
-            def _route(self):
-                parsed = urllib.parse.urlparse(self.path)
-                return parsed.path, urllib.parse.parse_qs(parsed.query)
-
-            def do_GET(self):
-                path, _qs = self._route()
-                qt.api_signal.emit(f"GET {self.path}")
-                if path == "/":
-                    self._send_text(200, "Ayecam API OK")
-                elif path == "/viewer":
-                    html = """<!doctype html>
-<html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
-<title>Ayecam Viewer</title>
-<style>
-  html,body{height:100%;margin:0;background:#111;color:#eee;font-family:sans-serif}
-  .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
-  img{max-width:96vw;max-height:90vh;background:#000;border:1px solid #333;border-radius:8px}
-  .hint{font-size:13px;opacity:.8}
-</style></head>
-<body><div class='wrap'>
-  <img src='/video.mjpg' alt='Ayecam feed'>
-  <div class='hint'>Ayecam live preview — use this URL in OBS Browser Source: <code>/viewer</code> (or <code>/video.mjpg</code>)</div>
-</div></body></html>"""
-                    self._send_html(200, html)
-                elif path in ("/video.mjpg", "/video.mjp", "/video", "/mjpg"):
-                    qt.api_signal.emit(f"GET {path} (stream)")
-                    self._send_mjpeg()
-                elif path == "/favicon.ico":
-                    self.send_response(204)
-                    self.end_headers()
-                elif path == "/api/status":
-                    self._send_json(200, {
-                        "status": "ok",
-                        "running": bool(qt._running),
-                        "camera": qt.state.get("camera_index"),
-                        "vcam_device": qt.state.get("vcam_device"),
-                        "selector_mode": qt.state.get("selector_mode"),
-                        "active_effects": [n for n, on in qt.forced_effects.items() if on],
-                        "effects": sorted(qt.loader.instances.keys()),
-                        "sounds": sorted(qt.sounds.keys()),
-                    })
-                elif path == "/api/effects":
-                    self._send_json(200, {
-                        n: bool(qt.forced_effects.get(n, False))
-                        for n in sorted(qt.loader.instances.keys())
-                    })
-                elif path == "/api/sounds":
-                    self._send_json(200, dict(qt.sounds))
-                elif path == "/api/gestures":
-                    self._send_json(200, qt.bindings)
-                else:
-                    self._send_json(404, {"error": "not found", "path": path})
-
-            def do_POST(self):
-                path, qs = self._route()
-                qt.api_signal.emit(f"POST {self.path}")
-                if path == "/api/sounds/stop":
-                    _stop_all_sounds()
-                    self._send_json(200, {"stopped": True})
-                    return
-                if path.startswith("/api/effect/"):
-                    name = urllib.parse.unquote(path[len("/api/effect/"):]).strip("/")
-                    if name == "transform_png" and "add_png" in qt.loader.instances:
-                        name = "add_png"
-                    if name not in qt.loader.instances:
-                        self._send_json(404, {"error": f"unknown effect: {name}"})
-                        return
-                    desired = None
-                    active_vals = qs.get("active", [])
-                    if active_vals:
-                        desired = active_vals[0].lower() in ("1", "true", "on", "yes")
-                    length = int(self.headers.get("Content-Length") or 0)
-                    if length > 0:
-                        try:
-                            body = json.loads(self.rfile.read(length).decode() or "{}")
-                            if "active" in body:
-                                desired = bool(body["active"])
-                        except Exception:
-                            pass
-                    if desired is None:
-                        desired = not qt.forced_effects.get(name, False)
-                    qt.forced_effects[name] = desired
-                    if name == "add_png":
-                        qt.forced_effects["transform_png"] = desired
-                    qt.log_signal.emit(f"API effect {name}: {'ON' if desired else 'OFF'}")
-                    self._send_json(200, {"effect": name, "active": bool(desired)})
-                    return
-                if path.startswith("/api/sound/"):
-                    name = urllib.parse.unquote(path[len("/api/sound/"):]).strip("/")
-                    sound_path = qt.sounds.get(name)
-                    if not sound_path:
-                        self._send_json(404, {"error": f"unknown sound: {name}"})
-                        return
-                    played = _play_sound_file(sound_path)
-                    qt.log_signal.emit(f"API sound played: {name}")
-                    self._send_json(200 if played else 500,
-                                    {"sound": name, "playing": bool(played)})
-                    return
-                self._send_json(404, {"error": "not found", "path": path})
-
-        try:
-            self.http_server = ThreadingHTTPServer(("127.0.0.1", API_PORT), Handler)
-            threading.Thread(target=self.http_server.serve_forever, daemon=True).start()
-            self._log(f"HTTP API listening on http://127.0.0.1:{API_PORT}")
-            self._log(f"Viewer: http://127.0.0.1:{API_PORT}/viewer (use as OBS Browser Source)")
-        except OSError as exc:
-            self._log(f"WARNING: HTTP API unavailable ({exc})")
-
-    # ------------------------------------------------------------------ shutdown
-
-    def closeEvent(self, event):
-        self.state["stop_event"].set()
-        _stop_all_sounds()
-        self._save_window_geometry()
-        if self.http_server is not None:
-            server = self.http_server
-            threading.Thread(target=server.shutdown, daemon=True).start()
-            self.http_server = None
-        super().closeEvent(event)
+        from api_server import start_http_api_server
+        start_http_api_server(self)
 
 
 def main():

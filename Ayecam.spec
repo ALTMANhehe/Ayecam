@@ -18,7 +18,11 @@ for folder in ['effects', 'icons', 'Pics', 'sounds']:
 # mediapipe ships native binaries / data that PyInstaller may miss
 binaries = []
 hiddenimports = [
-    'app',
+    'app_config',
+    'gestures',
+    'effects_loader',
+    'api_server',
+    'ui_themes',
     'platform_layer',
     'effect_base',
     'effects',

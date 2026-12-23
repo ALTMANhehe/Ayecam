@@ -9,7 +9,12 @@ Modular Python desktop webcam-effects studio (PyQt6) for **Linux** and **Windows
 
 ```
 Ayecam/
-├── app.py                      # main application (tkinter UI + capture worker)
+├── app_qt.py                   # main application (Qt UI + capture worker)
+├── app_config.py               # shared paths/constants
+├── gestures.py                 # gesture detection/bindings helpers
+├── effects_loader.py           # effect plugin loader
+├── api_server.py               # local HTTP API / OBS viewer
+├── ui_themes.py                # theme styles
 ├── gestures.json               # persisted gesture -> effect bindings
 ├── SETUP.md                    # this file
 ├── effects/
@@ -83,7 +88,7 @@ pip install opencv-python numpy Pillow pyvirtualcam mediapipe
 
 ```bash
 source .venv/bin/activate
-python3 app.py
+python3 app_qt.py
 ```
 
 1. Press **Start** — the app opens the webcam, loads models, and begins
