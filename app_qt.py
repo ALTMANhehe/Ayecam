@@ -2409,6 +2409,8 @@ class AyecamQt(QMainWindow):
         info = QLabel(
             f"HTTP API on http://127.0.0.1:{API_PORT}\n\n"
             "GET  /                    → health check\n"
+            "GET  /viewer              → live preview page (OBS Browser Source)\n"
+            "GET  /video.mjpg          → MJPEG video stream\n"
             "GET  /api/status          → running state, camera, active effects\n"
             "GET  /api/effects         → effect list with active states\n"
             "GET  /api/sounds          → loaded sounds\n"
@@ -3801,6 +3803,8 @@ class AyecamQt(QMainWindow):
         info = QLabel(
             f"HTTP API on http://127.0.0.1:{API_PORT}\n\n"
             "GET  /                    → health check\n"
+            "GET  /viewer              → live preview page (OBS Browser Source)\n"
+            "GET  /video.mjpg          → MJPEG video stream\n"
             "GET  /api/status          → running state, camera, active effects\n"
             "GET  /api/effects         → effect list with active states\n"
             "GET  /api/sounds          → loaded sounds\n"
@@ -5034,6 +5038,47 @@ class AyecamQt(QMainWindow):
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _send_html(self, code, html):
+                body = html.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_mjpeg(self):
+                boundary = b"--frame"
+                self.send_response(200)
+                self.send_header("Age", "0")
+                self.send_header("Cache-Control", "no-cache, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                try:
+                    while True:
+                        frame = qt.state.get("latest_preview")
+                        if frame is None:
+                            # no frame yet: send a tiny black placeholder occasionally
+                            time.sleep(0.05)
+                            continue
+                        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                        if not ok:
+                            time.sleep(0.05)
+                            continue
+                        jpg = buf.tobytes()
+                        self.wfile.write(boundary + b"\r\n")
+                        self.wfile.write(b"Content-Type: image/jpeg\r\n")
+                        self.wfile.write(f"Content-Length: {len(jpg)}\r\n\r\n".encode())
+                        self.wfile.write(jpg)
+                        self.wfile.write(b"\r\n")
+                        self.wfile.flush()
+                        time.sleep(1.0 / 30.0)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+                    return
+                except Exception:
+                    return
+
             def _route(self):
                 parsed = urllib.parse.urlparse(self.path)
                 return parsed.path, urllib.parse.parse_qs(parsed.query)
@@ -5043,6 +5088,24 @@ class AyecamQt(QMainWindow):
                 qt.api_signal.emit(f"GET {self.path}")
                 if path == "/":
                     self._send_text(200, "Ayecam API OK")
+                elif path == "/viewer":
+                    html = """<!doctype html>
+<html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>Ayecam Viewer</title>
+<style>
+  html,body{height:100%;margin:0;background:#111;color:#eee;font-family:sans-serif}
+  .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+  img{max-width:96vw;max-height:90vh;background:#000;border:1px solid #333;border-radius:8px}
+  .hint{font-size:13px;opacity:.8}
+</style></head>
+<body><div class='wrap'>
+  <img src='/video.mjpg' alt='Ayecam feed'>
+  <div class='hint'>Ayecam live preview — use this URL in OBS Browser Source: <code>/viewer</code> (or <code>/video.mjpg</code>)</div>
+</div></body></html>"""
+                    self._send_html(200, html)
+                elif path == "/video.mjpg":
+                    qt.api_signal.emit("GET /video.mjpg (stream)")
+                    self._send_mjpeg()
                 elif path == "/api/status":
                     self._send_json(200, {
                         "status": "ok",
@@ -5117,6 +5180,7 @@ class AyecamQt(QMainWindow):
             self.http_server = ThreadingHTTPServer(("127.0.0.1", API_PORT), Handler)
             threading.Thread(target=self.http_server.serve_forever, daemon=True).start()
             self._log(f"HTTP API listening on http://127.0.0.1:{API_PORT}")
+            self._log(f"Viewer: http://127.0.0.1:{API_PORT}/viewer (use as OBS Browser Source)")
         except OSError as exc:
             self._log(f"WARNING: HTTP API unavailable ({exc})")
 
