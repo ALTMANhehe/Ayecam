@@ -1,11 +1,10 @@
 # Ayecam (Qt version) - Python dependencies
 # Notes:
 # - mediapipe provides the Tasks API used by app_qt.py.
-# - pyvirtualcam needs a virtual camera backend (Linux: v4l2loopback).
-# - Use opencv-python-headless unless you specifically need cv2.imshow windows.
+# - pyvirtualcam needs a virtual camera backend (Linux: v4l2loopback; Windows: OBS/Unity capture).
 
 numpy>=1.24
-opencv-python-headless>=4.8
+opencv-python>=4.8
 mediapipe>=0.10.14
 PyQt6>=6.6
 pyvirtualcam>=0.11

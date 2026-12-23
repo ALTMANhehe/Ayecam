@@ -4,18 +4,19 @@ Simple webcam-effects app. It reads your webcam, applies effects/gestures, and c
 
 > Use `app_qt.py` (this is the main version). `app.py` is old/legacy.
 
-## What you need (Linux)
+## What you need
 
-- Python 3.10+ (you have Python 3.14)
+- Python 3.10+ (works on Linux and Windows)
 - A webcam
 - Model files in this folder (already included in this repo):
   - `hand_landmarker.task`
   - `selfie_segmenter.tflite`
   - `face_detector.tflite`
 - For virtual camera output (optional, but needed for Discord/Zoom camera output):
-  - `v4l2loopback` kernel module
+  - Linux: `v4l2loopback` kernel module
+  - Windows: OBS Studio (provides OBS Virtual Camera)
 
-## Quick install (recommended)
+## Quick install (Linux, recommended)
 
 From this folder:
 
@@ -31,6 +32,18 @@ python -m venv .venv
 .venv/bin/python app_qt.py
 ```
 
+## Windows (from source)
+
+```bat
+windows_run_from_source.bat
+```
+
+Or build a portable EXE:
+
+```bat
+windows_build.bat
+```
+
 If virtual camera setup is missing, the app can still run in preview mode.
 
 ## Handy UI shortcuts
@@ -44,6 +57,14 @@ If virtual camera setup is missing, the app can still run in preview mode.
 The window size/position is remembered between runs, and screenshots are saved to `screenshots/`.
 
 Popups (save failed, preset load blocked while the camera is running, and similar) play a short alert sound from `sounds/alert-6-by-vj.mp3`.
+
+## Effects worth knowing about
+
+- **Add PNG:** stack transparent PNGs on the preview, click a row to edit, drag on the preview to reposition or resize a corner.
+- **Text Overlay:** topmost draggable text with font, color, bold/italic/shadow and alignment.
+- **Disappear:** recapture the empty room first, then swap yourself out for the background on demand.
+
+Both **New** and **Classic** UI modes expose these panels; Classic keeps the roomier OG layout.
 
 ## Themes and UI modes
 
@@ -94,11 +115,12 @@ cd "/home/neptune/Git Pulls/Ayecam"
 CPUPROFILE_FREQUENCY=0 .venv/bin/python app_qt.py
 ```
 
-Also try the other camera in the **Input:** dropdown (`/dev/video0` and
-`/dev/video2` are both listed on this machine), then press **Refresh** if a
+Also try another camera in the **Input:** dropdown, then press **Refresh** if a
 webcam was plugged in after the app opened.
 
 ## Using it in Discord
+
+### Linux
 
 First install the small udev rule once. Discord/Electron filters cameras by
 the udev `ID_V4L_CAPABILITIES` tag, and `v4l2loopback` leaves this device
@@ -117,32 +139,18 @@ It will ask for your sudo password. It installs
 Then:
 
 1. Start Ayecam and press **Start** in the app.
-2. Fully quit Discord and reopen it.
-3. In Discord, go to **User Settings → Voice & Video**.
-4. Under **Camera**, pick **Ayecam Virtual Camera**.
-5. Turn the camera on in the voice channel/video call.
+2. Open Discord and pick **Ayecam Virtual Camera**.
+3. If Discord was already open, fully quit and reopen it.
 
-You can confirm frames are flowing with:
+### Windows
 
-```bash
-.venv/bin/python -c "import cv2; c=cv2.VideoCapture('/dev/video10', cv2.CAP_V4L2); print(c.isOpened(), c.read()[0]); c.release()"
-```
-
-Expected output:
-
-```text
-True True
-```
-
-## Linux virtual camera setup (for Discord etc.)
-
-```bash
-sudo modprobe v4l2loopback video_nr=10 card_label="Ayecam" exclusive_caps=1
-```
-
-Then start Ayecam and pick the virtual camera device (default is usually `/dev/video10`).
+1. Install OBS Studio (for OBS Virtual Camera).
+2. Start Ayecam and press **Start**.
+3. In Discord, pick **OBS Virtual Camera**.
 
 ## Notes
 
-- First run creates local config files like `settings.json`, `gestures.json`, `sounds.json` (these are ignored by git).
-- If something fails, check the status/log panel in the app for missing models/camera/vcam errors.
+- Your normal webcam is still used as input.
+- Virtual camera is an output.
+- The app picks a platform default virtual camera device, but you can change it in Settings.
+- On Linux, this app can still run in preview mode if `v4l2loopback` is missing.

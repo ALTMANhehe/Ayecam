@@ -1,8 +1,9 @@
 # Ayecam — Webcam Effects Studio
 
-Modular Python desktop webcam-effects studio for Linux using **v4l2loopback**,
-**mediapipe Tasks API**, **opencv-python**, **pyvirtualcam**, **numpy**, **Pillow**
-and a **tkinter** GUI.
+Modular Python desktop webcam-effects studio (PyQt6) for **Linux** and **Windows**.
+
+- Linux: outputs to a v4l2loopback virtual camera.
+- Windows 11: outputs to **OBS Virtual Camera** (via `pyvirtualcam`) so it works in **Discord/Zoom/Teams**.
 
 ## File tree
 
