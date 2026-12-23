@@ -11,6 +11,7 @@ Features:
 - Virtual camera output via v4l2loopback (pyvirtualcam)
 - Face pixelation censorship always applied
 """
+from __future__ import annotations
 
 import os
 import sys
@@ -38,13 +39,21 @@ from typing import Callable, Dict, List, Optional, Tuple
 # constants/helpers from this module).
 try:
     from PIL import Image, ImageTk
+except Exception:
+    Image = ImageTk = None
+
+try:
     import tkinter as tk
-    from tkinterdnd2 import DND_FILES, TkinterDnD
     from tkinter import ttk, filedialog, messagebox
     _TK_AVAILABLE = True
 except Exception:
-    Image = ImageTk = tk = DND_FILES = TkinterDnD = ttk = filedialog = messagebox = None
+    tk = ttk = filedialog = messagebox = None
     _TK_AVAILABLE = False
+
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+except Exception:
+    DND_FILES = TkinterDnD = None
 
 # --------------------------------------------------------------------------- constants / paths
 
@@ -322,7 +331,7 @@ class EffectLoader:
 
 
 class AyecamApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root):
         self.root = root
         self.root.title("Ayecam — Webcam Effects Studio")
         self.root.geometry("1280x800")
