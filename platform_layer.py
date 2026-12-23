@@ -208,7 +208,7 @@ def play_sound_file(path: str, register_proc) -> bool:
         return False
 
     if IS_WINDOWS:
-        return _play_sound_windows(path)
+        return _play_sound_windows(path, register_proc)
 
     for prefix in _PLAYER_COMMANDS:
         exe = shutil.which(prefix[0])
@@ -230,7 +230,7 @@ def play_sound_file(path: str, register_proc) -> bool:
     return False
 
 
-def _play_sound_windows(path: str) -> bool:
+def _play_sound_windows(path: str, register_proc) -> bool:
     """Windows playback: external ``ffplay`` if present, else winsound."""
     exe = shutil.which("ffplay")
     if exe is not None:
@@ -244,6 +244,7 @@ def _play_sound_windows(path: str) -> bool:
         except Exception:
             proc = None
         if proc is not None:
+            register_proc(proc)
             return True
     try:
         import winsound

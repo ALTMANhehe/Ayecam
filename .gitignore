@@ -19,3 +19,10 @@ __pycache__/
 # OS junk
 .DS_Store
 Thumbs.db
+
+# screenshots (saved by app)
+screenshots/
+
+# scene presets (saved by app)
+presets.json
+presets.json.tmp

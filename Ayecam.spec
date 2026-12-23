@@ -10,29 +10,16 @@ for name in ['hand_landmarker.task', 'selfie_segmenter.tflite', 'face_detector.t
     p = root / name
     if p.exists():
         datas.append((str(p), '.'))
-for folder in ['effects', 'icons', 'Pics']:
+for folder in ['effects', 'icons', 'Pics', 'sounds']:
     p = root / folder
     if p.exists():
         datas.append((str(p), folder))
 
 # mediapipe ships native binaries / data that PyInstaller may miss
 binaries = []
-try:
-    from PyInstaller.utils.hooks import collect_all
-    _m_datas, _m_bins, _m_hidden = collect_all('mediapipe')
-    datas += _m_datas
-    binaries += _m_bins
-    hiddenimports += _m_hidden
-except Exception:
-    try:
-        from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
-        datas += collect_data_files('mediapipe')
-        binaries += collect_dynamic_libs('mediapipe')
-    except Exception:
-        pass
-
 hiddenimports = [
     'app',
+    'platform_layer',
     'effect_base',
     'effects',
     'effects.effect_base',
@@ -46,6 +33,19 @@ hiddenimports = [
     'effects.goku_teleport',
     'winsound',
 ]
+try:
+    from PyInstaller.utils.hooks import collect_all
+    _m_datas, _m_bins, _m_hidden = collect_all('mediapipe')
+    datas += _m_datas
+    binaries += _m_bins
+    hiddenimports += _m_hidden
+except Exception:
+    try:
+        from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+        datas += collect_data_files('mediapipe')
+        binaries += collect_dynamic_libs('mediapipe')
+    except Exception:
+        pass
 
 a = Analysis(
     ['app_qt.py'],

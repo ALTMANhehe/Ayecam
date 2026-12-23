@@ -70,6 +70,7 @@ class FaceOverlayEffect(Effect):
     def __init__(self):
         self.detector = None
         self.cascade = None
+        self._detector_ready = False
         self.overlay_img = None
         self.fade_seconds = 1.0
         self.active_since = None
@@ -79,7 +80,17 @@ class FaceOverlayEffect(Effect):
         if os.path.exists(OVERLAY_IMAGE_PATH):
             self.overlay_img = cv2.imread(OVERLAY_IMAGE_PATH, cv2.IMREAD_UNCHANGED)
 
-        # MediaPipe FaceDetector (IMAGE mode)
+    def _ensure_detector(self):
+        """Create the detector only when this effect is actually used.
+
+        Building a MediaPipe detector at plugin-load time costs a lot of
+        memory, so doing it for every effect at startup can get the whole app
+        killed before the camera is even started.
+        """
+        if self._detector_ready:
+            return
+        self._detector_ready = True
+
         if os.path.exists(MODEL_FACE_PATH):
             try:
                 opts = FaceDetectorOptions(
@@ -121,6 +132,8 @@ class FaceOverlayEffect(Effect):
         factor = self._alpha_factor(active, time.monotonic())
         if factor <= 0:
             return frame
+
+        self._ensure_detector()
 
         # Prefer faces detected on the clean raw frame (e.g. face_overlay
         # running after face_pixelate): a pixelated face may fail detection.
