@@ -33,23 +33,43 @@ from mediapipe.tasks.python.vision import (
 from mediapipe.tasks.python.core.base_options import BaseOptions
 import pyvirtualcam
 from PIL import Image, ImageTk
-import tkinter as tk
-from tkinterdnd2 import DND_FILES, TkinterDnD
-from tkinter import ttk, filedialog, messagebox
+try:
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+except Exception:  # optional when used as backend-only (Qt app / packaged)
+    tk = ttk = filedialog = messagebox = None
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+except Exception:
+    DND_FILES = TkinterDnD = None
 from typing import Callable, Dict, List, Optional, Tuple
 
 # --------------------------------------------------------------------------- constants / paths
 
-HERE = str(Path(__file__).resolve().parent)
+# When packaged (PyInstaller), bundled assets live in _MEIPASS but settings
+# should be stored next to the executable / current working dir so they're writable.
+def _app_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        return str(Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)))
+    return str(Path(__file__).resolve().parent)
+
+def _writable_dir() -> str:
+    if getattr(sys, "frozen", False):
+        # Keep settings alongside the exe so the portable folder is self-contained.
+        return str(Path(sys.executable).resolve().parent)
+    return str(Path(__file__).resolve().parent)
+
+HERE = _app_base_dir()
+WRITABLE_DIR = _writable_dir()
 EFFECTS_DIR = os.path.join(HERE, "effects")
 if EFFECTS_DIR not in sys.path:
     sys.path.insert(0, EFFECTS_DIR)
 
-GESTURES_FILE = os.path.join(HERE, "gestures.json")
+GESTURES_FILE = os.path.join(WRITABLE_DIR, "gestures.json")
 
-MODEL_HAND = "hand_landmarker.task"
-MODEL_SEG = "selfie_segmenter.tflite"
-MODEL_FACE = "face_detector.tflite"
+MODEL_HAND = os.path.join(HERE, "hand_landmarker.task")
+MODEL_SEG = os.path.join(HERE, "selfie_segmenter.tflite")
+MODEL_FACE = os.path.join(HERE, "face_detector.tflite")
 
 BUILT_IN_GESTURES = [
     "two_finger_seal", "open_palm", "closed_fist", "pointing_index",
@@ -1265,7 +1285,7 @@ class _Gate:
 # --------------------------------------------------------------------------- entry point
 
 def main():
-    root = TkinterDnD.Tk()
+    root = TkinterDnD.Tk() if TkinterDnD is not None else tk.Tk()
     app = AyecamApp(root)
     root.mainloop()
 

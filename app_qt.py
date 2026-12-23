@@ -78,8 +78,9 @@ try:
 except Exception:  # pragma: no cover - font dropdown falls back to "(Default)"
     text_overlay_fonts = None
 
-SOUNDS_FILE = os.path.join(HERE, "sounds.json")
-SETTINGS_FILE = os.path.join(HERE, "settings.json")
+WRITABLE_DIR = getattr(backend, "WRITABLE_DIR", HERE)
+SOUNDS_FILE = os.path.join(WRITABLE_DIR, "sounds.json")
+SETTINGS_FILE = os.path.join(WRITABLE_DIR, "settings.json")
 API_PORT = 8765
 
 NOCTALIA_QSS = """
@@ -498,7 +499,15 @@ class AyecamWorker(QObject):
                           f"({st['width']}x{st['height']}@{st['fps']:.0f}fps)")
                 has_vcam = True
             except Exception as exc:
-                self._log(f"WARNING: virtual camera unavailable ({exc}) — running preview only")
+                hint = ""
+                try:
+                    import platform_layer as _pl
+                    if _pl.IS_WINDOWS:
+                        hint = (" Install OBS Studio and start OBS Virtual Camera, then restart Ayecam. "
+                                "In Discord choose 'OBS Virtual Camera' as the camera.")
+                except Exception:
+                    pass
+                self._log(f"WARNING: virtual camera unavailable ({exc}) — running preview only.{hint}")
                 has_vcam = False
 
             self.last_frame_time = time.monotonic()
@@ -1228,6 +1237,11 @@ class AyecamQt(QMainWindow):
         self._sync_add_png_controls_from_selection()
         self._log("Ready. Pick a camera and press Start.")
         self._log("Effects loaded: " + (", ".join(self.effect_names) if self.effect_names else "(none)"))
+        try:
+            if platform_layer.IS_WINDOWS:
+                self._log("Windows/Discord: install OBS Studio and start OBS Virtual Camera, then select 'OBS Virtual Camera' in Discord.")
+        except Exception:
+            pass
         self.start_http_api()
 
     # ------------------------------------------------------------------ utils
