@@ -322,11 +322,111 @@ QPushButton { padding: 8px 16px; }
 QTabBar::tab { min-width: 54px; min-height: 30px; padding: 4px 14px; margin-right: 6px; border-radius: 15px; font-size: 10px; }
 """
 
+DEFAULT_CUSTOM_COLORS = {
+    "bg": "#0a0a0a",
+    "surface": "#1a1a1a",
+    "text": "#e0e0e0",
+    "accent": "#ffffff",
+    "border": "#333333",
+}
+
+
+def _normalize_hex_color(value, fallback):
+    try:
+        c = QColor(str(value))
+        if c.isValid():
+            return c.name()
+    except Exception:
+        pass
+    return fallback
+
+
+def _mix_hex(a, b, t):
+    ca, cb = QColor(a), QColor(b)
+    t = max(0.0, min(1.0, float(t)))
+    r = round(ca.red() * (1 - t) + cb.red() * t)
+    g = round(ca.green() * (1 - t) + cb.green() * t)
+    bch = round(ca.blue() * (1 - t) + cb.blue() * t)
+    return QColor(r, g, bch).name()
+
+
+def _contrast_text(color):
+    c = QColor(color)
+    lum = (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) / 255.0
+    return "#111111" if lum > 0.6 else "#f5f5f5"
+
+
+def _build_custom_qss(colors):
+    c = {k: _normalize_hex_color(colors.get(k), v) for k, v in DEFAULT_CUSTOM_COLORS.items()}
+    bg = c["bg"]
+    surface = c["surface"]
+    text = c["text"]
+    accent = c["accent"]
+    border = c["border"]
+    hover = _mix_hex(surface, accent, 0.18)
+    pressed = _mix_hex(bg, "#000000", 0.35)
+    selected = _mix_hex(surface, accent, 0.28)
+    accent_text = _contrast_text(accent)
+    muted = _mix_hex(text, bg, 0.55)
+    groove = _mix_hex(border, bg, 0.25)
+    return f"""
+QMainWindow {{ background: {bg}; color: {text}; }}
+QWidget {{ background: {bg}; color: {text}; }}
+QLabel {{ color: {text}; }}
+QPushButton {{
+    background: {surface}; color: {text};
+    border: 1px solid {border}; border-radius: 8px;
+    padding: 4px 8px;
+}}
+QPushButton:hover {{ background: {hover}; }}
+QPushButton:pressed {{ background: {pressed}; }}
+QPushButton:disabled {{ background: {bg}; color: {muted}; }}
+QPushButton:checked {{ background: {accent}; color: {accent_text}; border: 1px solid {accent}; }}
+QTabWidget {{ border: none; }}
+QTabWidget::pane {{ border: none; top: 0px; }}
+QTabBar {{ background: transparent; border: none; }}
+QTabBar::tab {{
+    background: {surface}; color: {text};
+    min-width: 54px; min-height: 24px;
+    padding: 3px 10px; margin-right: 4px;
+    border: none; border-radius: 12px;
+}}
+QTabBar::tab:hover {{ background: {hover}; }}
+QTabBar::tab:selected {{ background: {accent}; color: {accent_text}; }}
+QLineEdit, QTextEdit, QComboBox, QTableWidget, QSpinBox, QDoubleSpinBox {{
+    background: {surface}; color: {text};
+    border: 1px solid {border}; border-radius: 6px; padding: 4px;
+}}
+QComboBox::drop-down {{ border: none; }}
+QHeaderView::section {{
+    background: {surface}; color: {text};
+    padding: 4px; border: 1px solid {border};
+}}
+QTableWidget::item:selected {{ background: {selected}; }}
+QFrame {{ background: {surface}; border: 1px solid {border}; border-radius: 8px; }}
+QScrollArea {{ background: {bg}; border: none; }}
+QCheckBox {{ spacing: 6px; }}
+QCheckBox::indicator {{
+    background: {surface}; border: 1px solid {border}; border-radius: 3px;
+    width: 14px; height: 14px;
+}}
+QCheckBox::indicator:checked {{ background: {accent}; }}
+QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
+QSlider::handle:horizontal {{
+    background: {accent}; border-radius: 7px; width: 14px; height: 14px; margin: -5px 0;
+}}
+QScrollBar:vertical {{ background: {bg}; width: 10px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {border}; border-radius: 5px; min-height: 24px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+"""
+
+
 THEMES = {
     "Monochrome": MONOCHROME_QSS,
     "Noctalia": NOCTALIA_QSS,
     "Christmas Dark": CHRISTMAS_DARK_QSS,
     "Blue": BLUE_QSS,
+    "Custom": None,  # built from settings["custom_theme"]
 }
 
 # ---------------------------------------------------------------------------
@@ -372,7 +472,13 @@ def _find_vcam_device() -> str:
 def _load_settings() -> dict:
     defaults = {
         "theme": "Monochrome",
-        "ui_mode": "New",                    # "New" | "Classic"
+        "custom_theme": {
+            "bg": "#0a0a0a",
+            "surface": "#1a1a1a",
+            "text": "#e0e0e0",
+            "accent": "#ffffff",
+            "border": "#333333",
+        },
         "width": 640,
         "height": 480,
         "fps": 30,
@@ -1385,7 +1491,6 @@ class AyecamQt(QMainWindow):
         self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
 
         self._build_ui()
-        self._build_status_mode_switch()
         self._restore_window_geometry()
         self._setup_shortcuts()
         self.log_signal.connect(self._append_log_ui)
@@ -1399,7 +1504,7 @@ class AyecamQt(QMainWindow):
         self._refresh_image_previews()
         self._sync_add_png_controls_from_selection()
         self._log("Ready. Pick a camera and press Start.")
-        self._log("Shortcuts: Ctrl+S screenshot, Ctrl+F flip preview, Ctrl+R refresh cameras, Ctrl+M UI mode, Esc stop.")
+        self._log("Shortcuts: Ctrl+S screenshot, Ctrl+F flip preview, Ctrl+R refresh cameras, Esc stop.")
         self._log("Effects loaded: " + (", ".join(self.effect_names) if self.effect_names else "(none)"))
         # quick startup checks (simple stuff so it's easier to debug)
         missing_models = [m for m in (MODEL_HAND, MODEL_SEG, MODEL_FACE) if not os.path.exists(os.path.join(HERE, m))]
@@ -1417,34 +1522,11 @@ class AyecamQt(QMainWindow):
         except Exception:
             pass
         self.start_http_api()
-        self._apply_ui_mode()
 
-    def _build_status_mode_switch(self):
-        """Permanent UI switch so Classic is not a one-way trip."""
-        bar = self.statusBar()
-        bar.addPermanentWidget(QLabel("UI:"))
-        combo = QComboBox()
-        combo.addItems(["New", "Classic"])
-        combo.setCurrentText(str(self.settings.get("ui_mode", "New")))
-        combo.setFixedWidth(88)
-        combo.setToolTip("Switch UI mode. Yes, Classic has a way back now.")
-        combo.currentTextChanged.connect(self._on_ui_mode_changed)
-        self.ui_mode_status_combo = combo
-        bar.addPermanentWidget(combo)
-
-    def _sync_status_mode_switch(self, name):
-        combo = getattr(self, "ui_mode_status_combo", None)
-        if not _widget_alive(combo):
-            return
-        combo.blockSignals(True)
-        combo.setCurrentText(name)
-        combo.blockSignals(False)
 
     def _clear_stale_widget_refs(self):
         """Drop widget refs before deleting a rebuilt central widget."""
         for attr, value in list(vars(self).items()):
-            if attr == "ui_mode_status_combo":
-                continue
             if isinstance(value, (QWidget, QTableWidgetItem, QListWidgetItem)):
                 setattr(self, attr, None)
         self._bg_preview_id = None
@@ -1529,28 +1611,36 @@ class AyecamQt(QMainWindow):
             ("Ctrl+S", self._save_screenshot),
             ("Ctrl+F", self._toggle_preview_flip_shortcut),
             ("Ctrl+R", self._refresh_cameras),
-            ("Ctrl+M", self._toggle_ui_mode_shortcut),
             ("Esc", self._panic_stop),
         )
         for key, slot in shortcuts:
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
 
-    def _toggle_ui_mode_shortcut(self):
-        """Escape hatch for getting back from the literal OG Classic layout."""
-        current = str(self.settings.get("ui_mode", "New")).lower()
-        self._on_ui_mode_changed("New" if current == "classic" else "Classic")
+
+    def _custom_theme_colors(self):
+        raw = self.settings.get("custom_theme")
+        if not isinstance(raw, dict):
+            raw = {}
+        return {k: _normalize_hex_color(raw.get(k), v) for k, v in DEFAULT_CUSTOM_COLORS.items()}
+
+    def _theme_qss_for(self, name: str) -> str:
+        if name == "Custom":
+            return _build_custom_qss(self._custom_theme_colors())
+        return THEMES.get(name, MONOCHROME_QSS) or MONOCHROME_QSS
 
     def _apply_theme(self, name: str):
-        qss = THEMES.get(name, MONOCHROME_QSS)
-        if str(self.settings.get("ui_mode", "New")).lower() == "classic":
-            qss = qss + CLASSIC_QSS_PATCH
+        qss = self._theme_qss_for(name)
+        # Classic-only UI
+        qss = qss + CLASSIC_QSS_PATCH
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(qss)
+        self._theme_qss = qss
         if hasattr(self, "tabs"):
             self.tabs.tabBar().update()
-        self._apply_ui_mode()
+        if hasattr(self, "_sync_custom_theme_controls"):
+            self._sync_custom_theme_controls()
 
     # ------------------------------------------------------------------ sounds
 
@@ -1714,10 +1804,11 @@ class AyecamQt(QMainWindow):
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
 
-        self._og_add_tab(self._og_build_effects_tab(), "video_camera_front", "Effects / Studio")
+        self._og_add_tab(self._og_build_effects_tab(), "video_camera_front", "Effects")
         self._og_add_tab(self._og_build_gestures_tab(), "sign_language", "Gestures")
-        self._og_add_tab(self._og_build_soundboard_tab(), "library_music", "Soundboard")
-        self._og_add_tab(self._og_build_sound_assign_tab(), "tune", "Sound Assign")
+        self._og_add_tab(self._og_build_soundboard_tab(), "library_music", "Sounds")
+        self._og_add_tab(self._og_build_sound_assign_tab(), "tune", "Assign")
+        self._og_add_tab(self._build_presets_tab(), "settings", "Presets")
         self._og_add_tab(self._og_build_settings_tab(), "settings", "Settings")
         self._og_add_tab(self._og_build_api_tab(), "api", "HTTP API")
 
@@ -2200,6 +2291,30 @@ class AyecamQt(QMainWindow):
         self.theme_combo.setCurrentText(str(self.settings.get("theme", "Monochrome")))
         row.addWidget(self.theme_combo, 1)
         lay.addLayout(row)
+        self.custom_theme_box = QFrame()
+        custom_lay = QVBoxLayout(self.custom_theme_box)
+        custom_lay.setContentsMargins(6, 6, 6, 6)
+        custom_lay.setSpacing(4)
+        custom_lay.addWidget(QLabel("Custom colors"))
+        self._custom_color_buttons = {}
+        for key, label in (("bg", "Background"), ("surface", "Panel / Surface"),
+                           ("text", "Text"), ("accent", "Accent / Selection"),
+                           ("border", "Border")):
+            crow = QHBoxLayout()
+            crow.addWidget(QLabel(label + ":"))
+            btn = QPushButton()
+            btn.clicked.connect(lambda _c=False, k=key: self._pick_custom_theme_color(k))
+            crow.addWidget(btn, 1)
+            custom_lay.addLayout(crow)
+            self._custom_color_buttons[key] = btn
+        reset_row = QHBoxLayout()
+        reset_btn = QPushButton("Reset custom colors")
+        reset_btn.clicked.connect(self._reset_custom_theme_colors)
+        reset_row.addWidget(reset_btn)
+        reset_row.addStretch(1)
+        custom_lay.addLayout(reset_row)
+        lay.addWidget(self.custom_theme_box)
+        self._sync_custom_theme_controls()
 
         lay = section("Camera / Output (applies on next Start)")
         row = QHBoxLayout()
@@ -2413,78 +2528,12 @@ class AyecamQt(QMainWindow):
         return idx
 
     def _build_ui(self):
-        mode = str(self.settings.get("ui_mode", "New"))
-        if mode.lower() == "classic":
-            self._og_build_ui()
-            return
-        central = QWidget()
-        self.setCentralWidget(central)
-        layout = QHBoxLayout(central)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(6)
-        self._main_layout = layout
-
-        # ---- preview (left) ----
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        self.preview_label = QLabel("Preview")
-        self.preview_label.setMinimumSize(320, 240)
-        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setStyleSheet("background-color: #000; color: #fff;")
-        self.preview_label.setScaledContents(False)
-        self.preview_label.setMouseTracking(True)
-        self.preview_label.installEventFilter(self)
-        left_layout.addWidget(self.preview_label, 1)
-        layout.addWidget(left, 4)
-
-        # ---- tabbed controls (right) ----
-        self.tabs = QTabWidget()
-        self.tabs.setTabBar(CenteredTabBar())
-        # Content wraps inside scroll panes, so this can stay compact.
-        self.tabs.setMinimumWidth(440)
-        self.tabs.setMaximumWidth(580)
-        self.tabs.setUsesScrollButtons(False)
-        self.tabs.setDocumentMode(True)
-        self.tabs.tabBar().setExpanding(True)
-        self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
-        self.tabs.currentChanged.connect(self._on_tab_changed)
-        layout.addWidget(self.tabs, 3)
-
-        self._add_tab(self._build_effects_tab(), "video_camera_front", "Effects")
-        self._add_tab(self._build_gestures_tab(), "sign_language", "Gestures")
-        self._add_tab(self._build_soundboard_tab(), "library_music", "Sounds")
-        self._add_tab(self._build_sound_assign_tab(), "tune", "Assign")
-        self._add_tab(self._build_presets_tab(), "settings", "Presets")
-        self._add_tab(self._build_settings_tab(), "settings", "Settings")
-        self._add_tab(self._build_api_tab(), "api", "HTTP API")
+        # Use the Classic (OG) UI only.
+        self._og_build_ui()
 
     def _apply_ui_mode(self):
-        mode = str(self.settings.get("ui_mode", "New"))
-        classic = mode.lower() == "classic"
-        if getattr(self, "_main_layout", None) is not None:
-            # Classic uses the older roomier spacing; New keeps it tight.
-            if classic:
-                self._main_layout.setContentsMargins(6, 6, 6, 6)
-                self._main_layout.setSpacing(6)
-            else:
-                self._main_layout.setContentsMargins(6, 6, 6, 6)
-                self._main_layout.setSpacing(6)
-        if hasattr(self, "tabs"):
-            if classic:
-                # Classic is the literal OG UI, so the OG builder's tab sizes
-                # and scroll behavior stay as they were.
-                return
-            else:
-                self.tabs.setMinimumWidth(440)
-                self.tabs.setMaximumWidth(580)
-                self.tabs.setUsesScrollButtons(False)
-                self.tabs.tabBar().setExpanding(True)
-                self.tabs.tabBar().setUsesScrollButtons(False)
-                self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
-                # Compact tabs so all 7 fit without the awkward scroll arrows.
-                self.tabs.tabBar().setStyleSheet(
-                    "QTabBar::tab { min-width: 0px; min-height: 24px; padding: 3px 6px; margin-right: 1px; border-radius: 9px; font-size: 9px; }")
+        # Classic-only UI: no-op.
+        return
 
     # ---- tab 0: Effects / Studio ----
     def _build_effects_tab(self):
@@ -3027,13 +3076,31 @@ class AyecamQt(QMainWindow):
         self.theme_combo.setCurrentText(str(self.settings.get("theme", "Monochrome")))
         row.addWidget(self.theme_combo, 1)
         lay.addLayout(row)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("UI mode:"))
-        self.ui_mode_combo = QComboBox()
-        self.ui_mode_combo.addItems(["New", "Classic"])
-        self.ui_mode_combo.setCurrentText(str(self.settings.get("ui_mode", "New")))
-        row.addWidget(self.ui_mode_combo, 1)
-        lay.addLayout(row)
+        self.custom_theme_box = QFrame()
+        custom_lay = QVBoxLayout(self.custom_theme_box)
+        custom_lay.setContentsMargins(6, 6, 6, 6)
+        custom_lay.setSpacing(4)
+        custom_lay.addWidget(QLabel("Custom colors"))
+        self._custom_color_buttons = {}
+        for key, label in (("bg", "Background"), ("surface", "Panel / Surface"),
+                           ("text", "Text"), ("accent", "Accent / Selection"),
+                           ("border", "Border")):
+            crow = QHBoxLayout()
+            crow.addWidget(QLabel(label + ":"))
+            btn = QPushButton()
+            btn.clicked.connect(lambda _c=False, k=key: self._pick_custom_theme_color(k))
+            crow.addWidget(btn, 1)
+            custom_lay.addLayout(crow)
+            self._custom_color_buttons[key] = btn
+        reset_row = QHBoxLayout()
+        reset_btn = QPushButton("Reset custom colors")
+        reset_btn.clicked.connect(self._reset_custom_theme_colors)
+        reset_row.addWidget(reset_btn)
+        reset_row.addStretch(1)
+        custom_lay.addLayout(reset_row)
+        lay.addWidget(self.custom_theme_box)
+        self._sync_custom_theme_controls()
+
 
         lay = section("Camera / Output (applies on next Start)")
         row = QHBoxLayout()
@@ -3109,7 +3176,7 @@ class AyecamQt(QMainWindow):
 
         # wire signals after initial values are set
         self.theme_combo.currentTextChanged.connect(self._on_theme_changed)
-        self.ui_mode_combo.currentTextChanged.connect(self._on_ui_mode_changed)
+
         self.res_combo.currentIndexChanged.connect(self._on_resolution_changed)
         self.fps_spin.valueChanged.connect(self._on_fps_changed)
         self.vcam_edit.editingFinished.connect(self._on_vcam_changed)
@@ -3129,31 +3196,50 @@ class AyecamQt(QMainWindow):
         self.chroma_color_btn.setStyleSheet(
             f"background-color: {hexcol}; color: #000; border: 1px solid #888;")
 
+    def _sync_custom_theme_controls(self):
+        box = getattr(self, "custom_theme_box", None)
+        if box is not None:
+            box.setVisible(str(self.settings.get("theme", "Monochrome")) == "Custom")
+        colors = self._custom_theme_colors()
+        for key, btn in getattr(self, "_custom_color_buttons", {}).items():
+            if btn is None:
+                continue
+            col = colors.get(key, DEFAULT_CUSTOM_COLORS.get(key, "#ffffff"))
+            btn.setText(col)
+            text_col = _contrast_text(col)
+            btn.setStyleSheet(f"background-color: {col}; color: {text_col}; border: 1px solid #888; padding: 4px 8px;")
+
+    def _pick_custom_theme_color(self, key):
+        colors = self._custom_theme_colors()
+        cur = QColor(colors.get(key, DEFAULT_CUSTOM_COLORS.get(key, "#ffffff")))
+        chosen = QColorDialog.getColor(cur, self, f"Pick {key} color")
+        if not chosen.isValid():
+            return
+        colors[key] = chosen.name()
+        self.settings["custom_theme"] = colors
+        self._save_settings()
+        if str(self.settings.get("theme")) != "Custom":
+            self.settings["theme"] = "Custom"
+            if hasattr(self, "theme_combo"):
+                idx = self.theme_combo.findText("Custom")
+                if idx >= 0:
+                    self.theme_combo.blockSignals(True)
+                    self.theme_combo.setCurrentIndex(idx)
+                    self.theme_combo.blockSignals(False)
+        self._apply_theme("Custom")
+        self._log(f"Custom theme {key} set to {chosen.name()}")
+
+    def _reset_custom_theme_colors(self):
+        self.settings["custom_theme"] = dict(DEFAULT_CUSTOM_COLORS)
+        self._save_settings()
+        self._apply_theme(str(self.settings.get("theme", "Monochrome")))
+        self._log("Custom theme colors reset")
+
     def _on_theme_changed(self, name):
         self.settings["theme"] = name
         self._save_settings()
         self._apply_theme(name)
         self._log(f"Theme switched to {name}")
-
-    def _on_ui_mode_changed(self, name):
-        self.settings["ui_mode"] = name
-        self._save_settings()
-        self._sync_status_mode_switch(name)
-        # Classic is a literal rebuild from the OG UI code, so we need a fresh
-        # widget tree when switching modes. Taking the central widget out and
-        # rebuilding is easier than trying to mutate every row in place.
-        self._clear_stale_widget_refs()
-        old = self.takeCentralWidget()
-        if old is not None:
-            old.deleteLater()
-        self._toggle_buttons = {}
-        self._gesture_status_items = {}
-        self._build_ui()
-        self._apply_theme(str(self.settings.get("theme", "Monochrome")))
-        self._sync_controls_from_settings()
-        self._refresh_image_previews()
-        self._refresh_background_preview(self.state.get("background"))
-        self._log(f"UI mode switched to {name}")
 
     def _on_resolution_changed(self, _idx):
         wh = self.res_combo.currentData()
@@ -3835,7 +3921,7 @@ class AyecamQt(QMainWindow):
 
     def _refresh_image_previews(self):
         """Refresh overlay preview and Add PNG list/selection preview."""
-        if str(self.settings.get("ui_mode", "New")).lower() == "classic":
+        if True:  # classic-only UI
             self._og_refresh_image_previews()
             return
 
