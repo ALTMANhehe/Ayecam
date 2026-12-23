@@ -26,16 +26,29 @@ jobs:
         run: |
           pyinstaller --noconfirm Ayecam.spec
 
+      - name: Bundle VC++ runtime DLLs
+        shell: pwsh
+        run: |
+          $sys = "$env:SystemRoot\System32"
+          foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','concrt140.dll') {
+            if (Test-Path "$sys\$dll") { Copy-Item "$sys\$dll" dist/Ayecam/ -Force }
+          }
+          Get-ChildItem dist/Ayecam/vcruntime*.dll,dist/Ayecam/msvcp*.dll,dist/Ayecam/concrt*.dll -ErrorAction SilentlyContinue
+
       - name: Package portable zip
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/Ayecam/* -DestinationPath Ayecam-Windows-Portable.zip
+          if (Test-Path package) { Remove-Item -Recurse -Force package }
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item -Recurse dist/Ayecam package/Ayecam
+          if (Test-Path Ayecam-Windows-Portable.zip) { Remove-Item Ayecam-Windows-Portable.zip -Force }
+          Compress-Archive -Path package/Ayecam -DestinationPath Ayecam-Windows-Portable.zip
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
           name: Ayecam-Windows-Portable
-          path: Ayecam-Windows-Portable.zip
+          path: package/
 
       - name: Publish release asset
         if: startsWith(github.ref, 'refs/tags/')

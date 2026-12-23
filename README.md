@@ -7,13 +7,14 @@ Cross-platform webcam effects app (PyQt6) for Linux and Windows.
 
 ## Windows (easiest, for Discord)
 
-1. Download the Windows build (from Releases) and run `Ayecam.exe` (or run `windows_run_from_source.bat` if using source).
-2. Install **OBS Studio** (free) once and make sure **OBS Virtual Camera** is available.
-3. Open Ayecam and press **Start**. You’ll see effects in the Ayecam preview.
-4. In **Discord → Settings → Voice & Video → Camera**, choose **OBS Virtual Camera**.  
+1. Download `Ayecam-Windows-Portable.zip` (from Releases/Actions), right-click → **Extract All…** (don’t run from inside the zip).
+2. Open the extracted `Ayecam` folder and run `Ayecam.exe`. (If SmartScreen appears: **More info → Run anyway**.)
+3. Install **OBS Studio** (free) once and click **Start Virtual Camera** in OBS.
+4. Open Ayecam and press **Start**. You’ll see effects in the Ayecam preview.
+5. In **Discord → Settings → Voice & Video → Camera**, choose **OBS Virtual Camera**.  
    Your effects will show up in Discord (the camera name appears as “OBS Virtual Camera”).
 
-> Note: Discord can only use a camera device, so the OBS Virtual Camera driver is required on Windows.
+> Notes: Discord needs a camera device, so OBS Virtual Camera is required on Windows. If you see a `python312.dll` / `vcruntime140*.dll` error, install the **Microsoft Visual C++ Redistributable (x64)**: https://aka.ms/vs/17/release/vc_redist.x64.exe
 
 ## Run from source (Windows)
 
