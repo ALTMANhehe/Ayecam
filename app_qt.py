@@ -151,13 +151,13 @@ def _find_vcam_device() -> str:
 
 def _load_settings() -> dict:
     defaults = {
-        "theme": "Monochrome",
+        "theme": "Graphite",
         "custom_theme": {
-            "bg": "#0a0a0a",
-            "surface": "#1a1a1a",
-            "text": "#e0e0e0",
-            "accent": "#ffffff",
-            "border": "#333333",
+            "bg": "#131214",
+            "surface": "#262527",
+            "text": "#D6D5D6",
+            "accent": "#ACABAD",
+            "border": "#302E31",
         },
         "width": 640,
         "height": 480,
@@ -1673,8 +1673,8 @@ class AyecamQt(QMainWindow):
         if raw.isNull():
             raw = QPixmap(str(base / f"{icon_name}.png"))
 
-        light_pix = _tint_pixmap(raw, "#e4e4e7", size=18)
-        dark_pix = _tint_pixmap(raw, "#111114", size=18)
+        light_pix = _tint_pixmap(raw, "#ACABAD", size=18)
+        dark_pix = _tint_pixmap(raw, "#FFFFFF", size=18)
         self.tabs.tabBar().icon_cache[idx] = (light_pix, dark_pix)
         return idx
 
@@ -1696,8 +1696,8 @@ class AyecamQt(QMainWindow):
         self.preview_label.setMinimumSize(420, 315)
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setStyleSheet(
-            "background-color: #000; color: #aaa; "
-            "border: 1px solid #333333; border-radius: 10px;"
+            "background-color: #0A090A; color: #838283; "
+            "border: 1px solid #302E31; border-radius: 10px;"
         )
         self.preview_label.setScaledContents(False)
         self.preview_label.setMouseTracking(True)
@@ -1716,7 +1716,9 @@ class AyecamQt(QMainWindow):
         self._og_add_tab(self._og_build_gestures_tab(), "sign_language", "Gestures")
         self._og_add_tab(self._og_build_soundboard_tab(), "library_music", "Sounds")
         self._og_add_tab(self._og_build_sound_assign_tab(), "tune", "Assign")
-        self._og_add_tab(self._build_presets_tab(), "settings", "Presets")
+        presets_icon = ("bookmarks" if (Path(HERE) / "icons" / "phosphor" / "bookmarks.png").exists()
+                        else "settings")
+        self._og_add_tab(self._build_presets_tab(), presets_icon, "Presets")
         self._og_add_tab(self._og_build_settings_tab(), "settings", "Settings")
         self._og_add_tab(self._og_build_api_tab(), "api", "HTTP API")
 
@@ -2508,8 +2510,8 @@ class AyecamQt(QMainWindow):
         if raw.isNull():
             raw = QPixmap(str(base / f"{icon_name}.png"))
 
-        light_pix = _tint_pixmap(raw, "#e4e4e7", size=18)
-        dark_pix = _tint_pixmap(raw, "#111114", size=18)
+        light_pix = _tint_pixmap(raw, "#ACABAD", size=18)
+        dark_pix = _tint_pixmap(raw, "#FFFFFF", size=18)
         self.tabs.tabBar().icon_cache[idx] = (light_pix, dark_pix)
         return idx
 
@@ -4428,7 +4430,7 @@ class AyecamQt(QMainWindow):
             thumb = QLabel()
             thumb.setFixedSize(48, 48)
             thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            thumb.setStyleSheet("border: 1px solid #555; background: #111;")
+            thumb.setStyleSheet("border: 1px solid #302E31; background: #0A090A;")
             img = it.get("img") if it else None
             if img is not None:
                 pix = self._scaled_pixmap(img).scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
