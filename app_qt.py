@@ -70,7 +70,7 @@ from PyQt6.QtGui import (
     QIcon, QImage, QPixmap, QPainter, QColor, QPalette,
     QDesktopServices, QShortcut, QKeySequence,
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect, QByteArray, QUrl
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect, QByteArray, QUrl, QSize
 from PyQt6 import sip
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1534,6 +1534,68 @@ class AyecamQt(QMainWindow):
             return _build_custom_qss(self._custom_theme_colors())
         return THEMES.get(name, MONOCHROME_QSS) or MONOCHROME_QSS
 
+    # Exact button label -> icon file in icons/phosphor/
+    BUTTON_ICONS = {
+        "Start": "play", "Stop": "stop", "Screenshot": "screenshot",
+        "Shots": "folder", "Flip: OFF": "flip", "Flip: ON": "flip",
+        "Refresh": "refresh",
+        "Add PNG": "add_image", "Pick Overlay": "add_image",
+        "Pick Overlay Image": "add_image", "Pick Image": "add_image",
+        "Delete": "trash", "\U0001F5D1": "trash",
+        "Reset": "reset", "Reset position": "reset",
+        "Reset to Defaults": "reset", "Reset custom colors": "reset",
+        "Draw": "pencil", "Erase": "eraser", "Auto": "auto",
+        "Clear": "clear", "Clear Drawing": "clear", "Clear Log": "clear",
+        "Save Preset": "save", "Save Bindings": "save",
+        "Import": "import", "Import Script": "import",
+        "Import Script (.py)": "import", "Export": "export",
+        "Add Sound...": "add_sound", "Stop All Sounds": "mute",
+        "Stop All Sounds (shhh)": "mute",
+    }
+
+    def _button_icon_colors(self):
+        """(normal, checked) icon colors for the active theme."""
+        name = str(self.settings.get("theme", "Graphite"))
+        if name == "Custom":
+            c = self._custom_theme_colors()
+            return c["text"], _contrast_text(c["accent"])
+        return {
+            "Graphite": ("#D6D5D6", "#0A090A"),
+            "Noctalia": ("#c9d1d9", "#ffffff"),
+            "Christmas Dark": ("#f2e9e4", "#f7fff9"),
+            "Blue": ("#e6f0ff", "#07111f"),
+        }.get(name, ("#e0e0e0", "#111114"))
+
+    def _set_button_icon(self, btn, icon_name=None):
+        if icon_name is None:
+            icon_name = btn.property("icon_name") or self.BUTTON_ICONS.get(btn.text())
+        if btn is getattr(self, "chroma_color_btn", None):
+            icon_name = "palette"
+        if not icon_name:
+            return
+        raw = QPixmap(str(Path(HERE) / "icons" / "phosphor" / f"{icon_name}.png"))
+        if raw.isNull():
+            return  # no file: keep the text-only button
+        normal, checked = self._button_icon_colors()
+        if btn is getattr(self, "chroma_color_btn", None):
+            normal = checked = "#000000"  # sits on the key color
+        icon = QIcon()
+        for color, mode, state in (
+            (normal, QIcon.Mode.Normal, QIcon.State.Off),
+            (checked, QIcon.Mode.Normal, QIcon.State.On),
+            ("#838283", QIcon.Mode.Disabled, QIcon.State.Off),
+        ):
+            icon.addPixmap(_tint_pixmap(raw, color, size=64), mode, state)
+        btn.setProperty("icon_name", icon_name)
+        btn.setIcon(icon)
+        btn.setIconSize(QSize(16, 16))
+        if btn.text() == "\U0001F5D1":
+            btn.setText("")
+
+    def _apply_button_icons(self):
+        for btn in self.findChildren(QPushButton):
+            self._set_button_icon(btn)
+
     def _apply_theme(self, name: str):
         qss = self._theme_qss_for(name)
         # Classic-only UI
@@ -1546,6 +1608,7 @@ class AyecamQt(QMainWindow):
             self.tabs.tabBar().update()
         if hasattr(self, "_sync_custom_theme_controls"):
             self._sync_custom_theme_controls()
+        self._apply_button_icons()
 
     # ------------------------------------------------------------------ sounds
 
@@ -4450,6 +4513,7 @@ class AyecamQt(QMainWindow):
             trash_btn.setToolTip("Remove this PNG")
             trash_btn.setFixedWidth(36)
             trash_btn.clicked.connect(lambda _c=False, _id=item_id: self._remove_add_png(_id))
+            self._set_button_icon(trash_btn, "trash")
             row_lay.addWidget(trash_btn)
 
             # highlight selected
