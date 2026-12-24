@@ -32,11 +32,15 @@ jobs:
       - name: Bundle VC++ runtime DLLs
         shell: pwsh
         run: |
+          # PyInstaller 6 keeps all runtime libraries inside _internal; put these there too
+          # so the extracted folder shows only Ayecam.exe at the top level.
+          $dst = "dist/Ayecam/_internal"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
           $sys = "$env:SystemRoot\System32"
           foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','concrt140.dll') {
-            if (Test-Path "$sys\$dll") { Copy-Item "$sys\$dll" dist/Ayecam/ -Force }
+            if (Test-Path "$sys\$dll") { Copy-Item "$sys\$dll" $dst -Force }
           }
-          Get-ChildItem dist/Ayecam/vcruntime*.dll,dist/Ayecam/msvcp*.dll,dist/Ayecam/concrt*.dll -ErrorAction SilentlyContinue
+          Get-ChildItem "$dst/vcruntime*.dll","$dst/msvcp*.dll","$dst/concrt*.dll" -ErrorAction SilentlyContinue
 
       - name: Package portable zip
         shell: pwsh

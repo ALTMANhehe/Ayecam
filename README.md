@@ -46,7 +46,8 @@ The cursor sits at the midpoint between thumb and index: a thin black ring when 
    Your effects will show up in Discord (the camera name appears as “OBS Virtual Camera”, not “Ayecam”).
 
 > **Notes**
-> - Discord needs a camera device, so OBS Virtual Camera is required on Windows (OBS doesn’t need to be used for recording/streaming).
+> - Keep the `_internal` folder next to `Ayecam.exe` — it holds the normal runtime libraries, models, icons, and effects bundled with the app. Don't delete or move it.
+> - Discord needs a camera device, so OBS Virtual Camera is required on Windows (OBS doesn't need to be used for recording/streaming).
 > - If you see a `python312.dll` / `vcruntime140*.dll` / LoadLibrary error, install the **Microsoft Visual C++ Redistributable (x64)**: https://aka.ms/vs/17/release/vc_redist.x64.exe and run `Ayecam.exe` again.
 
 ## Run from source (Windows)
