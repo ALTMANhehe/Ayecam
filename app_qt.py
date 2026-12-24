@@ -166,6 +166,15 @@ def _load_settings() -> dict:
         "vcam_device": _find_vcam_device(),
         "selector_mode": "preview",          # "preview" | "greenscreen"
         "chroma_similarity": 0.35,           # 0..1
+        "gestures_enabled": True,            # enable/disable hand gesture effects
+        "air_draw_enabled": False,           # pinch-to-draw overlay
+        "air_draw_mode": "draw",            # draw | erase
+        "air_draw_color": (255, 255, 255),   # stroke color (R,G,B)
+        "air_draw_thickness": 4,             # stroke/eraser thickness (px)
+        "air_draw_enabled": False,           # pinch-to-draw overlay
+        "air_draw_mode": "draw",            # draw | erase
+        "air_draw_color": (255, 255, 255),   # stroke color (R,G,B)
+        "air_draw_thickness": 4,             # stroke/eraser thickness (px)
         "chroma_key_rgb": [0, 255, 0],
         "fade_seconds": 1.0,
         "transform_fade_seconds": 0.45,      # legacy single-PNG fade (migrated)
@@ -476,11 +485,164 @@ class AyecamWorker(QObject):
             self._log("Stopped.")
             self.finished_signal.emit()
 
+    def _air_draw_erase_at(self, st, pt, radius):
+        if pt is None:
+            return
+        r2 = float(radius) * float(radius)
+        new_strokes = []
+        for stroke in (st.get("air_draw_strokes") or []):
+            if isinstance(stroke, dict):
+                pts = list(stroke.get("points") or [])
+                meta = {k: v for k, v in stroke.items() if k != "points"}
+            else:
+                pts = list(stroke or [])
+                meta = {"color": (255, 255, 255), "thickness": 4}
+            if not pts:
+                continue
+            chunk = []
+            for x, y in pts:
+                dx = float(x - pt[0]); dy = float(y - pt[1])
+                if (dx * dx + dy * dy) <= r2:
+                    if len(chunk) >= 2:
+                        ns = dict(meta); ns["points"] = chunk; new_strokes.append(ns)
+                    chunk = []
+                else:
+                    chunk.append((int(x), int(y)))
+            if len(chunk) >= 2:
+                ns = dict(meta); ns["points"] = chunk; new_strokes.append(ns)
+        st["air_draw_strokes"] = new_strokes
+
+    def _update_air_draw(self, st, hands, frame_shape):
+        h, w = frame_shape[:2]
+        pinching = False
+        erasing = False
+        pt = None
+        mode = str(st.get("air_draw_mode", "draw"))
+        if hands:
+            lm = hands[0]
+            def xy(i):
+                p = lm[i]; return float(p.x), float(p.y)
+            tx, ty = xy(4)
+            ix, iy = xy(8)
+            mx = (tx + ix) / 2.0
+            my = (ty + iy) / 2.0
+            pt = (int(np.clip(mx * w, 0, w - 1)), int(np.clip(my * h, 0, h - 1)))
+            xs = [float(p.x) for p in lm]
+            ys = [float(p.y) for p in lm]
+            scale = max(max(xs) - min(xs), max(ys) - min(ys), 1e-6)
+            pinch_dist = (((tx - ix) ** 2 + (ty - iy) ** 2) ** 0.5) / scale
+            try:
+                fist = (classify_gesture(lm) == "closed_fist")
+            except Exception:
+                fist = False
+            pinch = pinch_dist < 0.15
+            if mode == "erase":
+                erasing = bool(fist)
+            elif mode == "auto":
+                # fist takes priority; only treat as pinch when not a fist
+                erasing = bool(fist)
+                pinching = (not erasing) and bool(pinch)
+            else:
+                pinching = bool(pinch)
+
+        was_pinch = bool(st.get("air_draw_pinching", False))
+        cur = st.get("air_draw_current")
+        if not isinstance(cur, dict):
+            cur = None
+
+        if was_pinch and not pinching:
+            if isinstance(cur, dict) and len(cur.get("points") or []) >= 2:
+                st.setdefault("air_draw_strokes", []).append(cur)
+            cur = None
+        if ((mode not in ("draw", "auto")) or erasing) and isinstance(cur, dict):
+            if len(cur.get("points") or []) >= 2:
+                st.setdefault("air_draw_strokes", []).append(cur)
+            cur = None
+        st["air_draw_mode"] = mode
+
+        if mode in ("draw", "auto") and pinching and pt is not None:
+            if not was_pinch or cur is None:
+                cur = {"color": tuple(st.get("air_draw_color", (255, 255, 255))),
+                       "thickness": max(1, int(st.get("air_draw_thickness", 4))),
+                       "points": [pt]}
+            else:
+                pts = cur.get("points") or []
+                if pts:
+                    lx, ly = pts[-1]
+                    if abs(pt[0] - lx) + abs(pt[1] - ly) >= 1:
+                        pts.append(pt)
+                else:
+                    pts = [pt]
+                cur["points"] = pts
+            st["air_draw_current"] = cur
+        elif mode in ("erase", "auto") and erasing and pt is not None:
+            self._air_draw_erase_at(st, pt, max(1, int(st.get("air_draw_thickness", 4))))
+            st["air_draw_current"] = None
+        else:
+            st["air_draw_current"] = cur
+
+        st["air_draw_last"] = pt
+        st["air_draw_pinching"] = bool(pinching and mode in ("draw", "auto"))
+        st["air_draw_erasing"] = bool(erasing and mode in ("erase", "auto"))
+
+    def _render_air_draw(self, frame, st):
+        if not bool(st.get("air_draw_enabled", False)):
+            return
+        def _draw_stroke(stroke):
+            if isinstance(stroke, dict):
+                pts_list = stroke.get("points") or []
+                color = tuple(stroke.get("color", (255, 255, 255)))
+                thickness = max(1, int(stroke.get("thickness", 4)))
+            else:
+                pts_list = list(stroke or [])
+                color = (255, 255, 255)
+                thickness = 4
+            bgr = (int(color[2]), int(color[1]), int(color[0]))
+            if len(pts_list) >= 2:
+                pts = np.array(pts_list, dtype=np.int32).reshape((-1, 1, 2))
+                cv2.polylines(frame, [pts], False, bgr, thickness, cv2.LINE_AA)
+            elif len(pts_list) == 1:
+                cv2.circle(frame, tuple(pts_list[0]), max(1, thickness // 2), bgr, -1, cv2.LINE_AA)
+        for stroke in (st.get("air_draw_strokes") or []):
+            _draw_stroke(stroke)
+        cur = st.get("air_draw_current")
+        if cur:
+            _draw_stroke(cur)
+        pt = st.get("air_draw_last")
+        if pt is not None:
+            mode = str(st.get("air_draw_mode", "draw"))
+            if mode == "erase":
+                if st.get("air_draw_erasing"):
+                    r = max(1, int(st.get("air_draw_thickness", 4)))
+                    cv2.circle(frame, tuple(pt), r, (0, 0, 255), 2, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (0, 0, 255), -1, cv2.LINE_AA)
+                else:
+                    # show a small red dot cursor in erase mode when not fist-ing
+                    cv2.circle(frame, tuple(pt), 6, (0, 0, 255), 1, cv2.LINE_AA)
+            elif mode == "auto":
+                if st.get("air_draw_erasing"):
+                    r = max(1, int(st.get("air_draw_thickness", 4)))
+                    cv2.circle(frame, tuple(pt), r, (0, 0, 255), 2, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (0, 0, 255), -1, cv2.LINE_AA)
+                elif st.get("air_draw_pinching"):
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 4, (0, 255, 0), -1, cv2.LINE_AA)
+                else:
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (120, 120, 120), -1, cv2.LINE_AA)
+            else:
+                if st.get("air_draw_pinching"):
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 4, (0, 255, 0), -1, cv2.LINE_AA)
+                else:
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+
     def _process_frame(self, frame, t0):
         st = self.state
         cam = st.get("vcam")
         person_mask = None
         detected_gesture = None
+        hands = []
         dt = t0 - self.last_frame_time
         self.last_frame_time = t0
         if dt <= 0 or dt > 0.5:
@@ -553,8 +715,35 @@ class AyecamWorker(QObject):
                 if now - st["last_detected_time"] > 1.0:
                     st["last_detected_gesture"] = None
 
-        st["gesture_status"] = (f"Hand: {st['last_detected_gesture']}"
-                                 if st["last_detected_gesture"] else "Hand: not detected")
+        # Gestures master toggle
+        if not bool(st.get("gestures_enabled", True)):
+            st["last_detected_gesture"] = None
+            detected_gesture = None
+        st["gesture_status"] = ("Hand: gestures disabled"
+                                 if not bool(st.get("gestures_enabled", True))
+                                 else (f"Hand: {st['last_detected_gesture']}"
+                                       if st["last_detected_gesture"] else "Hand: not detected"))
+
+        # Air draw (pinch thumb+index) / erase (closed fist) - separate from gesture effects
+        if st["models_ready"] and bool(st.get("air_draw_enabled", False)):
+            try:
+                hands_list = hands if "hands" in locals() else []
+                self._update_air_draw(st, hands_list, frame.shape)
+                if not st.get("_air_draw_ok_logged"):
+                    st["_air_draw_ok_logged"] = True
+                    self._log("Air draw active (pinch thumb+index to draw, closed fist to erase)")
+            except Exception as e:
+                if not st.get("_air_draw_err_logged"):
+                    st["_air_draw_err_logged"] = True
+                    self._log(f"Air draw error: {e}")
+        else:
+            cur = st.get("air_draw_current")
+            if isinstance(cur, dict) and len(cur.get("points") or []) >= 2:
+                st.setdefault("air_draw_strokes", []).append(cur)
+            st["air_draw_current"] = None
+            st["air_draw_pinching"] = False
+            st["air_draw_erasing"] = False
+            st["air_draw_last"] = None
 
         # Live Add PNG anchor indicator: run this cheap probe every frame.
         try:
@@ -566,9 +755,10 @@ class AyecamWorker(QObject):
             pass
 
         # --- gesture debounce / toggle logic ---
+        gestures_enabled = bool(st.get("gestures_enabled", True))
         for gesture in gesture_list:
             s = gesture_state[gesture]
-            detected = (detected_gesture == gesture)
+            detected = (detected_gesture == gesture) and gestures_enabled
             s["just_pressed"] = False
             if gesture in st["gesture_gates"]:
                 gate = st["gesture_gates"][gesture]
@@ -729,7 +919,17 @@ class AyecamWorker(QObject):
                 tag += " → EFFECT ACTIVE" if gesture_state.get(
                     st["last_detected_gesture"], {}).get("pressed", False) else " → bound"
             lines.append(f"Gesture: {tag}")
+        if bool(st.get("air_draw_enabled", False)):
+            mode = str(st.get("air_draw_mode", "draw"))
+            lines.append(f"AirDraw: {mode} ({'pinch' if st.get('air_draw_pinching') else ('erase' if st.get('air_draw_erasing') else 'idle')})")
         self._draw_top_left_overlay(preview_frame, lines)
+
+        # Air draw overlay (preview + virtual camera output)
+        try:
+            self._render_air_draw(out, st)
+            self._render_air_draw(preview_frame, st)
+        except Exception:
+            pass
 
         # Trash badges at the top-left corner of each visible PNG (preview only).
         add_eff = loader.instances.get("add_png") or loader.instances.get("transform_png")
@@ -994,6 +1194,7 @@ class AyecamQt(QMainWindow):
         "add_png": "Add PNG",
         "text_overlay": "Text Overlay",
         "disappear": "Disappear",
+        "ascii": "ASCII",
     }
 
     def __init__(self):
@@ -1142,6 +1343,25 @@ class AyecamQt(QMainWindow):
             "vcam_device": str(self.settings["vcam_device"]),
             "selector_mode": str(self.settings.get("selector_mode", "preview")),
             "chroma_similarity": float(self.settings.get("chroma_similarity", 0.35)),
+            "gestures_enabled": bool(self.settings.get("gestures_enabled", True)),
+            "air_draw_enabled": bool(self.settings.get("air_draw_enabled", False)),
+            "air_draw_mode": str(self.settings.get("air_draw_mode", "draw")),
+            "air_draw_color": tuple(self.settings.get("air_draw_color", (255, 255, 255))),
+            "air_draw_thickness": int(self.settings.get("air_draw_thickness", 4)),
+            "air_draw_strokes": [],  # [{color:(R,G,B), thickness:int, points:[(x,y),...]}]
+            "air_draw_current": None, # same shape as a stroke, while pinching
+            "air_draw_pinching": False,
+            "air_draw_erasing": False,
+            "air_draw_last": None,
+            "air_draw_enabled": bool(self.settings.get("air_draw_enabled", False)),
+            "air_draw_mode": str(self.settings.get("air_draw_mode", "draw")),
+            "air_draw_color": tuple(self.settings.get("air_draw_color", (255, 255, 255))),
+            "air_draw_thickness": int(self.settings.get("air_draw_thickness", 4)),
+            "air_draw_strokes": [],  # [{color:(R,G,B), thickness:int, points:[(x,y),...]}]
+            "air_draw_current": None, # same shape as a stroke, while pinching
+            "air_draw_pinching": False,
+            "air_draw_erasing": False,
+            "air_draw_last": None,
             "chroma_key_rgb": tuple(self.settings.get("chroma_key_rgb", [0, 255, 0])),
         }
         self.forced_effects = self.state["forced_effects"]
@@ -1529,7 +1749,7 @@ class AyecamQt(QMainWindow):
         qx = QFrame()
         qx_lay = QVBoxLayout(qx)
         qx_lay.addWidget(QLabel("Quick Toggles"))
-        for name in ("goku_teleport", "face_pixelate", "glitch", "text_overlay"):
+        for name in ("goku_teleport", "face_pixelate", "glitch", "ascii", "text_overlay"):
             row = QHBoxLayout()
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
@@ -1881,6 +2101,73 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
+        toggles = QFrame()
+        toggles_lay = QVBoxLayout(toggles)
+        toggles_lay.setContentsMargins(6, 6, 6, 6)
+        toggles_lay.addWidget(QLabel("Hand controls"))
+
+        self.gestures_enabled_cb = QCheckBox("Enable hand gesture effects")
+        self.gestures_enabled_cb.setChecked(bool(self.settings.get("gestures_enabled", True)))
+        self.gestures_enabled_cb.toggled.connect(self._on_gestures_enabled_toggled)
+        toggles_lay.addWidget(self.gestures_enabled_cb)
+
+        self.air_draw_enabled_cb = QCheckBox("Enable air draw / erase")
+        self.air_draw_enabled_cb.setChecked(bool(self.settings.get("air_draw_enabled", False)))
+        self.air_draw_enabled_cb.toggled.connect(self._on_air_draw_enabled_toggled)
+        toggles_lay.addWidget(self.air_draw_enabled_cb)
+
+        air_mode_row = QHBoxLayout()
+        air_mode_row.addWidget(QLabel("Tool:"))
+        self.air_draw_draw_btn = QPushButton("Draw")
+        self.air_draw_draw_btn.setCheckable(True)
+        self.air_draw_draw_btn.setToolTip("Draw mode: pinch thumb+index")
+        self.air_draw_erase_btn = QPushButton("Erase")
+        self.air_draw_erase_btn.setCheckable(True)
+        self.air_draw_erase_btn.setToolTip("Erase mode: closed fist")
+        self.air_draw_auto_btn = QPushButton("Auto")
+        self.air_draw_auto_btn.setCheckable(True)
+        self.air_draw_auto_btn.setToolTip("Auto: pinch to draw, closed fist to erase")
+        _am = str(self.settings.get("air_draw_mode", "draw"))
+        self.air_draw_draw_btn.setChecked(_am == "draw")
+        self.air_draw_erase_btn.setChecked(_am == "erase")
+        self.air_draw_auto_btn.setChecked(_am == "auto")
+        if _am not in ("draw", "erase", "auto"):
+            self.air_draw_draw_btn.setChecked(True)
+        self.air_draw_draw_btn.toggled.connect(self._on_air_draw_tool_toggled)
+        self.air_draw_erase_btn.toggled.connect(self._on_air_draw_tool_toggled)
+        self.air_draw_auto_btn.toggled.connect(self._on_air_draw_tool_toggled)
+        air_mode_row.addWidget(self.air_draw_draw_btn)
+        air_mode_row.addWidget(self.air_draw_erase_btn)
+        air_mode_row.addWidget(self.air_draw_auto_btn)
+        air_mode_row.addStretch(1)
+        toggles_lay.addLayout(air_mode_row)
+
+        air_row = QHBoxLayout()
+        air_row.addWidget(QLabel("Stroke:"))
+        self.air_draw_color_btn = QPushButton()
+        self.air_draw_color_btn.setFixedWidth(28)
+        self.air_draw_color_btn.setToolTip("Pick air draw stroke color (applies to new lines)")
+        self._update_air_draw_color_btn()
+        self.air_draw_color_btn.clicked.connect(self._on_air_draw_color_picked)
+        air_row.addWidget(self.air_draw_color_btn)
+        air_row.addWidget(QLabel("Thickness:"))
+        self.air_draw_thickness_spin = QSpinBox()
+        self.air_draw_thickness_spin.setRange(1, 80)
+        self.air_draw_thickness_spin.setValue(max(1, int(self.settings.get("air_draw_thickness", 4))))
+        self.air_draw_thickness_spin.setToolTip("Thickness in px (draw stroke for new lines / eraser size)")
+        self.air_draw_thickness_spin.valueChanged.connect(self._on_air_draw_thickness_changed)
+        air_row.addWidget(self.air_draw_thickness_spin)
+        clear_air_btn = QPushButton("Clear Drawing")
+        clear_air_btn.clicked.connect(self._clear_air_drawing)
+        air_row.addWidget(clear_air_btn)
+        air_row.addStretch(1)
+        toggles_lay.addLayout(air_row)
+
+        hint = QLabel("Tip: only one tool can be on at a time. Toggle Air draw / erase on to use it.")
+        hint.setWordWrap(True)
+        toggles_lay.addWidget(hint)
+        t.addWidget(toggles)
+
         self.gesture_table = QTableWidget(0, 4)
         self.gesture_table.setHorizontalHeaderLabels(
             ["Gesture", "Mode", "Effect", "Active"])
@@ -2538,6 +2825,73 @@ class AyecamQt(QMainWindow):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
+        toggles = QFrame()
+        toggles_lay = QVBoxLayout(toggles)
+        toggles_lay.setContentsMargins(6, 6, 6, 6)
+        toggles_lay.addWidget(QLabel("Hand controls"))
+
+        self.gestures_enabled_cb = QCheckBox("Enable hand gesture effects")
+        self.gestures_enabled_cb.setChecked(bool(self.settings.get("gestures_enabled", True)))
+        self.gestures_enabled_cb.toggled.connect(self._on_gestures_enabled_toggled)
+        toggles_lay.addWidget(self.gestures_enabled_cb)
+
+        self.air_draw_enabled_cb = QCheckBox("Enable air draw / erase")
+        self.air_draw_enabled_cb.setChecked(bool(self.settings.get("air_draw_enabled", False)))
+        self.air_draw_enabled_cb.toggled.connect(self._on_air_draw_enabled_toggled)
+        toggles_lay.addWidget(self.air_draw_enabled_cb)
+
+        air_mode_row = QHBoxLayout()
+        air_mode_row.addWidget(QLabel("Tool:"))
+        self.air_draw_draw_btn = QPushButton("Draw")
+        self.air_draw_draw_btn.setCheckable(True)
+        self.air_draw_draw_btn.setToolTip("Draw mode: pinch thumb+index")
+        self.air_draw_erase_btn = QPushButton("Erase")
+        self.air_draw_erase_btn.setCheckable(True)
+        self.air_draw_erase_btn.setToolTip("Erase mode: closed fist")
+        self.air_draw_auto_btn = QPushButton("Auto")
+        self.air_draw_auto_btn.setCheckable(True)
+        self.air_draw_auto_btn.setToolTip("Auto: pinch to draw, closed fist to erase")
+        _am = str(self.settings.get("air_draw_mode", "draw"))
+        self.air_draw_draw_btn.setChecked(_am == "draw")
+        self.air_draw_erase_btn.setChecked(_am == "erase")
+        self.air_draw_auto_btn.setChecked(_am == "auto")
+        if _am not in ("draw", "erase", "auto"):
+            self.air_draw_draw_btn.setChecked(True)
+        self.air_draw_draw_btn.toggled.connect(self._on_air_draw_tool_toggled)
+        self.air_draw_erase_btn.toggled.connect(self._on_air_draw_tool_toggled)
+        self.air_draw_auto_btn.toggled.connect(self._on_air_draw_tool_toggled)
+        air_mode_row.addWidget(self.air_draw_draw_btn)
+        air_mode_row.addWidget(self.air_draw_erase_btn)
+        air_mode_row.addWidget(self.air_draw_auto_btn)
+        air_mode_row.addStretch(1)
+        toggles_lay.addLayout(air_mode_row)
+
+        air_row = QHBoxLayout()
+        air_row.addWidget(QLabel("Stroke:"))
+        self.air_draw_color_btn = QPushButton()
+        self.air_draw_color_btn.setFixedWidth(28)
+        self.air_draw_color_btn.setToolTip("Pick air draw stroke color (applies to new lines)")
+        self._update_air_draw_color_btn()
+        self.air_draw_color_btn.clicked.connect(self._on_air_draw_color_picked)
+        air_row.addWidget(self.air_draw_color_btn)
+        air_row.addWidget(QLabel("Thickness:"))
+        self.air_draw_thickness_spin = QSpinBox()
+        self.air_draw_thickness_spin.setRange(1, 80)
+        self.air_draw_thickness_spin.setValue(max(1, int(self.settings.get("air_draw_thickness", 4))))
+        self.air_draw_thickness_spin.setToolTip("Thickness in px (draw stroke for new lines / eraser size)")
+        self.air_draw_thickness_spin.valueChanged.connect(self._on_air_draw_thickness_changed)
+        air_row.addWidget(self.air_draw_thickness_spin)
+        clear_air_btn = QPushButton("Clear Drawing")
+        clear_air_btn.clicked.connect(self._clear_air_drawing)
+        air_row.addWidget(clear_air_btn)
+        air_row.addStretch(1)
+        toggles_lay.addLayout(air_row)
+
+        hint = QLabel("Tip: only one tool can be on at a time. Toggle Air draw / erase on to use it.")
+        hint.setWordWrap(True)
+        toggles_lay.addWidget(hint)
+        t.addWidget(toggles)
+
         self.gesture_table = QTableWidget(0, 4)
         self.gesture_table.setHorizontalHeaderLabels(
             ["Gesture", "Mode", "Effect", "Active"])
@@ -2956,6 +3310,271 @@ class AyecamQt(QMainWindow):
         self.state["chroma_similarity"] = sim
         self.chroma_value_label.setText(f"{value}%")
         self._save_settings()
+
+    def _air_draw_erase_at(self, st, pt, radius):
+        if pt is None:
+            return
+        r2 = float(radius) * float(radius)
+        new_strokes = []
+        for stroke in (st.get("air_draw_strokes") or []):
+            if isinstance(stroke, dict):
+                pts = list(stroke.get("points") or [])
+                meta = {k: v for k, v in stroke.items() if k != "points"}
+            else:
+                pts = list(stroke or [])
+                meta = {"color": (255, 255, 255), "thickness": 4}
+            if not pts:
+                continue
+            chunk = []
+            for x, y in pts:
+                dx = float(x - pt[0]); dy = float(y - pt[1])
+                if (dx * dx + dy * dy) <= r2:
+                    if len(chunk) >= 2:
+                        ns = dict(meta); ns["points"] = chunk; new_strokes.append(ns)
+                    chunk = []
+                else:
+                    chunk.append((int(x), int(y)))
+            if len(chunk) >= 2:
+                ns = dict(meta); ns["points"] = chunk; new_strokes.append(ns)
+        st["air_draw_strokes"] = new_strokes
+
+    def _update_air_draw(self, st, hands, frame_shape):
+        h, w = frame_shape[:2]
+        pinching = False
+        erasing = False
+        pt = None
+        mode = str(st.get("air_draw_mode", "draw"))
+        if hands:
+            lm = hands[0]
+            def xy(i):
+                p = lm[i]; return float(p.x), float(p.y)
+            tx, ty = xy(4)
+            ix, iy = xy(8)
+            mx = (tx + ix) / 2.0
+            my = (ty + iy) / 2.0
+            pt = (int(np.clip(mx * w, 0, w - 1)), int(np.clip(my * h, 0, h - 1)))
+            xs = [float(p.x) for p in lm]
+            ys = [float(p.y) for p in lm]
+            scale = max(max(xs) - min(xs), max(ys) - min(ys), 1e-6)
+            pinch_dist = (((tx - ix) ** 2 + (ty - iy) ** 2) ** 0.5) / scale
+            try:
+                fist = (classify_gesture(lm) == "closed_fist")
+            except Exception:
+                fist = False
+            pinch = pinch_dist < 0.15
+            if mode == "erase":
+                erasing = bool(fist)
+            elif mode == "auto":
+                # fist takes priority; only treat as pinch when not a fist
+                erasing = bool(fist)
+                pinching = (not erasing) and bool(pinch)
+            else:
+                pinching = bool(pinch)
+
+        was_pinch = bool(st.get("air_draw_pinching", False))
+        cur = st.get("air_draw_current")
+        if not isinstance(cur, dict):
+            cur = None
+
+        if was_pinch and not pinching:
+            if isinstance(cur, dict) and len(cur.get("points") or []) >= 2:
+                st.setdefault("air_draw_strokes", []).append(cur)
+            cur = None
+        if ((mode not in ("draw", "auto")) or erasing) and isinstance(cur, dict):
+            if len(cur.get("points") or []) >= 2:
+                st.setdefault("air_draw_strokes", []).append(cur)
+            cur = None
+        st["air_draw_mode"] = mode
+
+        if mode in ("draw", "auto") and pinching and pt is not None:
+            if not was_pinch or cur is None:
+                cur = {"color": tuple(st.get("air_draw_color", (255, 255, 255))),
+                       "thickness": max(1, int(st.get("air_draw_thickness", 4))),
+                       "points": [pt]}
+            else:
+                pts = cur.get("points") or []
+                if pts:
+                    lx, ly = pts[-1]
+                    if abs(pt[0] - lx) + abs(pt[1] - ly) >= 1:
+                        pts.append(pt)
+                else:
+                    pts = [pt]
+                cur["points"] = pts
+            st["air_draw_current"] = cur
+        elif mode in ("erase", "auto") and erasing and pt is not None:
+            self._air_draw_erase_at(st, pt, max(1, int(st.get("air_draw_thickness", 4))))
+            st["air_draw_current"] = None
+        else:
+            st["air_draw_current"] = cur
+
+        st["air_draw_last"] = pt
+        st["air_draw_pinching"] = bool(pinching and mode in ("draw", "auto"))
+        st["air_draw_erasing"] = bool(erasing and mode in ("erase", "auto"))
+
+    def _render_air_draw(self, frame, st):
+        if not bool(st.get("air_draw_enabled", False)):
+            return
+        def _draw_stroke(stroke):
+            if isinstance(stroke, dict):
+                pts_list = stroke.get("points") or []
+                color = tuple(stroke.get("color", (255, 255, 255)))
+                thickness = max(1, int(stroke.get("thickness", 4)))
+            else:
+                pts_list = list(stroke or [])
+                color = (255, 255, 255)
+                thickness = 4
+            bgr = (int(color[2]), int(color[1]), int(color[0]))
+            if len(pts_list) >= 2:
+                pts = np.array(pts_list, dtype=np.int32).reshape((-1, 1, 2))
+                cv2.polylines(frame, [pts], False, bgr, thickness, cv2.LINE_AA)
+            elif len(pts_list) == 1:
+                cv2.circle(frame, tuple(pts_list[0]), max(1, thickness // 2), bgr, -1, cv2.LINE_AA)
+        for stroke in (st.get("air_draw_strokes") or []):
+            _draw_stroke(stroke)
+        cur = st.get("air_draw_current")
+        if cur:
+            _draw_stroke(cur)
+        pt = st.get("air_draw_last")
+        if pt is not None:
+            mode = str(st.get("air_draw_mode", "draw"))
+            if mode == "erase":
+                if st.get("air_draw_erasing"):
+                    r = max(1, int(st.get("air_draw_thickness", 4)))
+                    cv2.circle(frame, tuple(pt), r, (0, 0, 255), 2, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (0, 0, 255), -1, cv2.LINE_AA)
+                else:
+                    # show a small red dot cursor in erase mode when not fist-ing
+                    cv2.circle(frame, tuple(pt), 6, (0, 0, 255), 1, cv2.LINE_AA)
+            elif mode == "auto":
+                if st.get("air_draw_erasing"):
+                    r = max(1, int(st.get("air_draw_thickness", 4)))
+                    cv2.circle(frame, tuple(pt), r, (0, 0, 255), 2, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (0, 0, 255), -1, cv2.LINE_AA)
+                elif st.get("air_draw_pinching"):
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 4, (0, 255, 0), -1, cv2.LINE_AA)
+                else:
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 3, (120, 120, 120), -1, cv2.LINE_AA)
+            else:
+                if st.get("air_draw_pinching"):
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, tuple(pt), 4, (0, 255, 0), -1, cv2.LINE_AA)
+                else:
+                    cv2.circle(frame, tuple(pt), 10, (0, 0, 0), 1, cv2.LINE_AA)
+
+    def _on_gestures_enabled_toggled(self, checked):
+        enabled = bool(checked)
+        self.settings["gestures_enabled"] = enabled
+        self.state["gestures_enabled"] = enabled
+        if not enabled:
+            self.state["last_detected_gesture"] = None
+            self.state["gesture_status"] = "Hand: gestures disabled"
+            for _g, s in self.state.get("gesture_state", {}).items():
+                s["pressed"] = False
+                s["just_pressed"] = False
+                s["release_start"] = None
+                s["hold_start"] = None
+            for g in list(self.state.get("effect_toggles", {}).keys()):
+                self.state["effect_toggles"][g] = False
+        self._save_settings()
+
+    def _on_air_draw_enabled_toggled(self, checked):
+        enabled = bool(checked)
+        self.settings["air_draw_enabled"] = enabled
+        self.state["air_draw_enabled"] = enabled
+        if not enabled:
+            cur = self.state.get("air_draw_current")
+            if isinstance(cur, dict) and len(cur.get("points") or []) >= 2:
+                self.state.setdefault("air_draw_strokes", []).append(cur)
+            self.state["air_draw_current"] = None
+            self.state["air_draw_pinching"] = False
+            self.state["air_draw_erasing"] = False
+            self.state["air_draw_last"] = None
+        self._save_settings()
+        self._log(f"Air draw/erase: {'ON' if enabled else 'OFF'} (mode={self.state.get('air_draw_mode','draw')})")
+
+    def _clear_air_drawing(self):
+        self.state["air_draw_strokes"] = []
+        self.state["air_draw_current"] = None
+        self.state["air_draw_pinching"] = False
+        self.state["air_draw_erasing"] = False
+        self.state["air_draw_last"] = None
+
+    def _update_air_draw_color_btn(self):
+        rgb = self.settings.get("air_draw_color", (255, 255, 255))
+        try:
+            r, g, b = [int(x) for x in rgb]
+        except Exception:
+            r, g, b = 255, 255, 255
+        if hasattr(self, "air_draw_color_btn"):
+            self.air_draw_color_btn.setStyleSheet(
+                f"background-color: rgb({r},{g},{b}); border: 1px solid #666; border-radius: 3px;")
+
+    def _on_air_draw_color_picked(self):
+        rgb = self.settings.get("air_draw_color", (255, 255, 255))
+        try:
+            r, g, b = [int(x) for x in rgb]
+        except Exception:
+            r, g, b = 255, 255, 255
+        color = QColorDialog.getColor(QColor(r, g, b), self, "Pick air draw color")
+        if not color.isValid():
+            return
+        new_rgb = (color.red(), color.green(), color.blue())
+        self.settings["air_draw_color"] = list(new_rgb)
+        self.state["air_draw_color"] = new_rgb
+        self._update_air_draw_color_btn()
+        self._save_settings()
+
+    def _on_air_draw_thickness_changed(self, value):
+        v = max(1, int(value))
+        self.settings["air_draw_thickness"] = v
+        self.state["air_draw_thickness"] = v
+        self._save_settings()
+
+    def _on_air_draw_tool_toggled(self, checked):
+        btn = self.sender()
+        if not isinstance(btn, QPushButton):
+            return
+        if not checked:
+            return
+        if btn is self.air_draw_erase_btn:
+            mode = "erase"
+        elif btn is self.air_draw_draw_btn:
+            mode = "draw"
+        elif hasattr(self, "air_draw_auto_btn") and btn is self.air_draw_auto_btn:
+            mode = "auto"
+        else:
+            return
+
+        for name in ("air_draw_draw_btn", "air_draw_erase_btn", "air_draw_auto_btn"):
+            b = getattr(self, name, None)
+            if isinstance(b, QPushButton):
+                b.blockSignals(True)
+                b.setChecked(False)
+                b.blockSignals(False)
+        btn.blockSignals(True)
+        btn.setChecked(True)
+        btn.blockSignals(False)
+
+        # selecting a tool also enables air draw
+        self.settings["air_draw_mode"] = mode
+        self.state["air_draw_mode"] = mode
+        self.settings["air_draw_enabled"] = True
+        self.state["air_draw_enabled"] = True
+        if hasattr(self, "air_draw_enabled_cb"):
+            self.air_draw_enabled_cb.blockSignals(True)
+            self.air_draw_enabled_cb.setChecked(True)
+            self.air_draw_enabled_cb.blockSignals(False)
+
+        cur = self.state.get("air_draw_current")
+        if isinstance(cur, dict) and len(cur.get("points") or []) >= 2:
+            self.state.setdefault("air_draw_strokes", []).append(cur)
+        self.state["air_draw_current"] = None
+        self.state["air_draw_pinching"] = False
+        self.state["air_draw_erasing"] = False
+        self._save_settings()
+        self._log(f"Air draw tool: {mode.upper()} (enabled)")
 
     def _pick_chroma_color(self):
         rgb = self.settings.get("chroma_key_rgb", [0, 255, 0])

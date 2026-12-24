@@ -35,6 +35,7 @@ hiddenimports = [
     'effects.face_overlay',
     'effects.full_overlay',
     'effects.goku_teleport',
+    'effects.ascii_effect',
     'winsound',
 ]
 try:
