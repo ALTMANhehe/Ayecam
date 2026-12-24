@@ -5,6 +5,8 @@ rounded cards, subtle hover/pressed states and focus rings. Nothing here
 touches business logic — it is pure presentation.
 """
 
+import re
+
 from PyQt6.QtGui import QColor
 
 # ---------------------------------------------------------------------------
@@ -467,12 +469,44 @@ QToolTip { background: #162235; color: #e6f0ff; border: 1px solid #3a5f8f; borde
 QAbstractItemView { selection-background-color: #4da3ff; selection-color: #07111f; }
 """
 
+# ---------------------------------------------------------------------------
+# Graphite: primary #302E31 on the ColorBase shade ramp
+# ---------------------------------------------------------------------------
+
+_GRAPHITE_MAP = {
+    "#0d0d0d": "#131214",  # window
+    "#000000": "#0A090A",  # pressed
+    "#121212": "#0A090A",  # inputs
+    "#111114": "#0A090A",  # text on light fills
+    "#1a1a1a": "#262527",  # buttons, tabs, headers
+    "#2a2a2a": "#302E31",  # hover (primary)
+    "#333333": "#302E31",  # borders (primary)
+    "#444444": "#59585A",
+    "#4a4a4a": "#59585A",  # hover borders
+    "#555555": "#59585A",
+    "#555": "#59585A",     # disabled text
+    "#888888": "#838283",
+    "#a0a0a0": "#ACABAD",  # secondary text
+    "#e0e0e0": "#D6D5D6",  # main text
+    "#ffffff": "#D6D5D6",  # accent
+    "#f0f0f0": "#ACABAD",  # slider hover
+}
+
+GRAPHITE_QSS = re.sub(
+    r"#[0-9a-fA-F]+", lambda m: _GRAPHITE_MAP.get(m.group(0), m.group(0)), MONOCHROME_QSS
+) + """
+QCheckBox, QSlider { background: transparent; }
+QFrame { background: #1D1C1D; }
+QLabel { background: transparent; border: none; }
+QTabBar::tab:selected { background: #302E31; color: #D6D5D6; border: 1px solid #59585A; border-bottom: 2px solid #302E31; }
+"""
+
 DEFAULT_CUSTOM_COLORS = {
-    "bg": "#0d0d0d",
-    "surface": "#1a1a1a",
-    "text": "#e0e0e0",
-    "accent": "#ffffff",
-    "border": "#333333",
+    "bg": "#131214",
+    "surface": "#262527",
+    "text": "#D6D5D6",
+    "accent": "#ACABAD",
+    "border": "#302E31",
 }
 
 
@@ -601,6 +635,7 @@ QAbstractItemView {{ selection-background-color: {selected}; selection-color: {a
 
 
 THEMES = {
+    "Graphite": GRAPHITE_QSS,
     "Monochrome": MONOCHROME_QSS,
     "Noctalia": NOCTALIA_QSS,
     "Christmas Dark": CHRISTMAS_DARK_QSS,
