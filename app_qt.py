@@ -62,7 +62,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QLineEdit, QTextEdit, QTabWidget,
     QTableWidget, QTableWidgetItem, QFileDialog, QFrame, QGridLayout,
-    QListWidget, QListWidgetItem, QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab,
+    QListWidget, QListWidgetItem, QScrollArea, QCheckBox, QTabBar, QStyle, QStyleOptionTab, QToolTip, QButtonGroup,
     QDoubleSpinBox, QSpinBox, QSlider, QColorDialog, QMessageBox,
     QHeaderView, QSizePolicy,
 )
@@ -70,7 +70,7 @@ from PyQt6.QtGui import (
     QIcon, QImage, QPixmap, QPainter, QColor, QPalette,
     QDesktopServices, QShortcut, QKeySequence,
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect, QByteArray, QUrl, QSize
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QRect, QPoint, QByteArray, QUrl, QSize
 from PyQt6 import sip
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -184,6 +184,8 @@ def _load_settings() -> dict:
         "transform_offset_x": 0,             # legacy single-PNG offset
         "transform_offset_y": 0,             # legacy single-PNG offset
         "add_pngs": [],                      # [{path,size_pct,anchor_mode,offset_x,offset_y}]
+        "extensions": [],                    # scripts added from the Extensions tab
+        "uploads": [],                       # every image the user has uploaded
         "window_geometry": None,             # saved main-window size/position
         "preview_mirrored": False,           # preview-only mirror toggle
         # Text overlay (topmost, draggable) — saved to settings.json.
@@ -309,58 +311,48 @@ def _chromakey(frame_bgr: np.ndarray, key_rgb, similarity: float) -> np.ndarray:
     return cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2BGR)
 
 
-class CenteredTabBar(QTabBar):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.icon_cache = {}  # index -> (light_pixmap, dark_pixmap)
-        self.setUsesScrollButtons(False)
-        self.setExpanding(False)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-
-        font = painter.font()
-        font.setPointSize(8)
-        painter.setFont(font)
-
-        # Draw each tab pill explicitly via CE_TabBarTabShape instead of
-        # QTabBar.paintEvent (which emits the stray top/base line above the
-        # tab strip). Tabs show an icon with a short label below it.
-        for i in range(self.count()):
-            opt = QStyleOptionTab()
-            self.initStyleOption(opt, i)
-            self.style().drawControl(QStyle.ControlElement.CE_TabBarTabShape,
-                                     opt, painter, self)
-
-            pair = self.icon_cache.get(i)
-            if pair:
-                light_px, dark_px = pair
-                pix = dark_px if i == self.currentIndex() else light_px
-                if pix and not pix.isNull():
-                    rect = self.tabRect(i)
-                    # icon in the upper portion
-                    icon_h = int(rect.height() * 0.55)
-                    x = rect.x() + (rect.width() - pix.width()) // 2
-                    y = rect.y() + (icon_h - pix.height()) // 2
-                    painter.drawPixmap(x, y, pix)
-
-                    # label text below the icon
-                    text = opt.text
-                    if text:
-                        text_rect = QRect(rect.x(), rect.y() + icon_h,
-                                          rect.width(), rect.height() - icon_h)
-                        painter.setPen(
-                            opt.palette.color(QPalette.ColorRole.WindowText))
-                        painter.drawText(text_rect,
-                                         Qt.AlignmentFlag.AlignHCenter |
-                                         Qt.AlignmentFlag.AlignVCenter, text)
-
-
 # ---------------------------------------------------------------------------
 # capture / MediaPipe worker (port of AyecamApp._worker + _process_frame)
 # ---------------------------------------------------------------------------
+
+
+PANEL_QSS = """
+QTabWidget::pane { border: none; border-top: 1px solid #302E31; }
+QTabBar#panelTabs::tab {
+    background: transparent; color: #838283; border: none; border-radius: 0;
+    border-bottom: 2px solid transparent; padding: 5px 6px; margin: 0;
+    min-width: 0; min-height: 16px; max-height: 18px; font-size: 11px;
+}
+QTabBar#panelTabs::tab:hover { color: #D6D5D6; }
+QTabBar#panelTabs::tab:selected {
+    color: #FFFFFF; background: transparent; border: none;
+    border-bottom: 2px solid #D6D5D6;
+}
+QPushButton { padding: 5px 10px; min-height: 16px; }
+QFrame#seg { background: #0A090A; border: 1px solid #302E31; border-radius: 6px; }
+QFrame#seg QPushButton { background: transparent; border: none; border-radius: 4px; color: #838283; padding: 3px 8px; min-width: 44px; }
+QFrame#seg QPushButton:hover { color: #D6D5D6; }
+QFrame#seg QPushButton:checked, QFrame#seg QPushButton:checked:disabled { background: #D6D5D6; color: #0A090A; }
+QToolTip {
+    background: #262527; color: #D6D5D6; border: 1px solid #59585A;
+    padding: 0 3px; font-size: 9px;
+}
+"""
+
+
+class SegSwitch(QFrame):
+    """A small row of buttons where the lit box shows the current choice."""
+
+    def __init__(self, buttons):
+        super().__init__()
+        self.setObjectName("seg")
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(2)
+        for b in buttons:
+            b.setCheckable(True)
+            row.addWidget(b)
 
 
 class AyecamWorker(QObject):
@@ -1200,8 +1192,8 @@ class AyecamQt(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Ayecam - Webcam Effects Studio (dont ask why its called ayecam)")
-        self.resize(1020, 720)
-        self.setMinimumSize(760, 620)
+        self.resize(1280, 800)
+        self.setMinimumSize(1100, 700)
         self.setAcceptDrops(True)
 
         self.settings = _load_settings()
@@ -1465,6 +1457,7 @@ class AyecamQt(QMainWindow):
             api_log.append(message)
 
     def _update_status_bar(self):
+        return  # bottom status line removed from the UI
         cam = getattr(self, "cam_combo", None)
         cam_text = cam.currentText() if _widget_alive(cam) else "(no camera)"
         if self._running:
@@ -1584,13 +1577,18 @@ class AyecamQt(QMainWindow):
             (normal, QIcon.Mode.Normal, QIcon.State.Off),
             (checked, QIcon.Mode.Normal, QIcon.State.On),
             ("#838283", QIcon.Mode.Disabled, QIcon.State.Off),
+            (checked, QIcon.Mode.Disabled, QIcon.State.On),
         ):
             icon.addPixmap(_tint_pixmap(raw, color, size=64), mode, state)
         btn.setProperty("icon_name", icon_name)
         btn.setIcon(icon)
         btn.setIconSize(QSize(16, 16))
-        if btn.text() == "\U0001F5D1":
+        if btn is not getattr(self, "chroma_color_btn", None) and btn.text():
+            label = btn.text().replace("\U0001F5D1", "").rstrip(".")
+            if label and not btn.toolTip():
+                btn.setToolTip(label)
             btn.setText("")
+            btn.installEventFilter(self)
 
     def _apply_button_icons(self):
         for btn in self.findChildren(QPushButton):
@@ -1599,7 +1597,7 @@ class AyecamQt(QMainWindow):
     def _apply_theme(self, name: str):
         qss = self._theme_qss_for(name)
         # Classic-only UI
-        qss = qss + CLASSIC_QSS_PATCH
+        qss = qss + CLASSIC_QSS_PATCH + PANEL_QSS
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(qss)
@@ -1705,12 +1703,12 @@ class AyecamQt(QMainWindow):
     # ------------------------------------------------------------------ UI build
 
     def _on_tab_changed(self, idx):
-        self.tabs.tabBar().update()
+        pass
 
 
     # ---- OG UI builders copied from the original app_qt.py ----
 
-    def _og_add_tab(self, widget, icon_name, label):
+    def _og_add_tab(self, widget, label, tabs=None):
         # Wrap each tab in a scroll area so its contents keep their natural
         # height and scroll vertically instead of being squeezed/pinched
         # into whatever height the window happens to have. widgetResizable
@@ -1721,25 +1719,7 @@ class AyecamQt(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         scroll.setWidget(widget)
-        idx = self.tabs.addTab(scroll, QIcon(), label)
-        self.tabs.setTabToolTip(idx, label)
-
-        # Filled icons by default (Phosphor fill). Fall back to older packs.
-        base = Path(HERE) / "icons" / "phosphor"
-        raw = QPixmap(str(base / f"{icon_name}.png"))
-        if raw.isNull():
-            base = Path(HERE) / "icons" / "lucide"
-            raw = QPixmap(str(base / f"{icon_name}.png"))
-        if raw.isNull():
-            base = Path(HERE) / "icons" / "material"
-            raw = QPixmap(str(base / f"{icon_name}-filled.png"))
-        if raw.isNull():
-            raw = QPixmap(str(base / f"{icon_name}.png"))
-
-        light_pix = _tint_pixmap(raw, "#ACABAD", size=18)
-        dark_pix = _tint_pixmap(raw, "#FFFFFF", size=18)
-        self.tabs.tabBar().icon_cache[idx] = (light_pix, dark_pix)
-        return idx
+        (self.tabs if tabs is None else tabs).addTab(scroll, label)
 
     def _og_build_ui(self):
         # The OG layout owns its own spacing/tab sizing. Clear the New-mode
@@ -1751,134 +1731,193 @@ class AyecamQt(QMainWindow):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(10)
 
-        # ---- preview (left) ----
+        # Left 3/4: preview (2/3) over the fixed tool tabs (1/3). Right 1/4: the rest.
+        free = QSizePolicy.Policy.Ignored
         left = QWidget()
+        left.setSizePolicy(free, free)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(6)
         self.preview_label = QLabel("Preview")
-        self.preview_label.setMinimumSize(420, 315)
+        self.preview_label.setMinimumSize(320, 240)
+        self.preview_label.setSizePolicy(free, free)
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setStyleSheet(
             "background-color: #0A090A; color: #838283; "
-            "border: 1px solid #302E31; border-radius: 10px;"
+            "border: 1px solid #302E31;"
         )
         self.preview_label.setScaledContents(False)
         self.preview_label.setMouseTracking(True)
         self.preview_label.installEventFilter(self)
-        left_layout.addWidget(self.preview_label, 1)
+        left_layout.addWidget(self.preview_label, 2)
+        self.bottom_tabs = self._make_panel_tabs()
+        left_layout.addWidget(self.bottom_tabs, 1)
         layout.addWidget(left, 3)
 
-        # ---- tabbed controls (right) ----
-        self.tabs = QTabWidget()
-        self.tabs.setTabBar(CenteredTabBar())
-        self.tabs.setMinimumWidth(480)
+        self.tabs = self._make_panel_tabs()
+        self.tabs.setMinimumWidth(320)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
 
-        self._og_add_tab(self._og_build_effects_tab(), "video_camera_front", "Effects")
-        self._og_add_tab(self._og_build_gestures_tab(), "sign_language", "Gestures")
-        self._og_add_tab(self._og_build_soundboard_tab(), "library_music", "Sounds")
-        self._og_add_tab(self._og_build_sound_assign_tab(), "tune", "Assign")
-        presets_icon = ("bookmarks" if (Path(HERE) / "icons" / "phosphor" / "bookmarks.png").exists()
-                        else "settings")
-        self._og_add_tab(self._build_presets_tab(), presets_icon, "Presets")
-        self._og_add_tab(self._og_build_settings_tab(), "settings", "Settings")
-        self._og_add_tab(self._og_build_api_tab(), "api", "HTTP API")
+        effects = self._og_build_effects_tab()  # also creates the image boxes
+        bottom = self.bottom_tabs
+        self._og_add_tab(self._og_build_gestures_tab(), "Hand Gestures", bottom)
+        self._og_add_tab(self._og_build_air_tab(), "Air Draw", bottom)
+        self._og_add_tab(self._og_build_overlay_tab("face_overlay"), "Face Overlay", bottom)
+        self._og_add_tab(self._og_build_overlay_tab("full_overlay"), "Full Overlay", bottom)
+        self._og_add_tab(self._og_build_custom_tab(), "Custom Overlay", bottom)
+        self._og_add_tab(self._og_build_text_tab(), "Text Overlay", bottom)
+        self._og_add_tab(self._og_build_soundboard_tab(), "Sounds", bottom)
+        self._og_add_tab(self._og_build_extensions_tab(), "Extensions", bottom)
+        self._og_add_tab(effects, "Effects")
+        self._og_add_tab(self._og_build_uploaded_tab(), "Uploaded")
+        self._og_add_tab(self._og_build_sound_assign_tab(), "Assign")
+        self._og_add_tab(self._build_presets_tab(), "Presets")
+        self._og_add_tab(self._og_build_settings_tab(), "Settings")
+        self._og_add_tab(self._og_build_api_tab(), "Debug")
+        self._two_column_buttons(central)
 
-    def _og_build_effects_tab(self):
+    def _make_panel_tabs(self):
+        tabs = QTabWidget()
+        tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        tabs.setDocumentMode(True)
+        bar = tabs.tabBar()
+        bar.setObjectName("panelTabs")
+        bar.setExpanding(False)
+        bar.setDrawBase(False)
+        return tabs
+
+    def _og_build_uploaded_tab(self):
         tab = QWidget()
         t = QVBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
-        t.setSpacing(6)
+        upload = QPushButton("Upload Images")
+        upload.clicked.connect(self._upload_images)
+        t.addWidget(upload)
+        self.upload_list = QListWidget()
+        self.upload_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.upload_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.upload_list.setMovement(QListWidget.Movement.Static)
+        self.upload_list.setIconSize(QSize(80, 80))
+        self.upload_list.setSpacing(6)
+        self.upload_list.setMinimumHeight(360)
+        self.upload_list.itemDoubleClicked.connect(
+            lambda item: self._set_transform_image(item.data(Qt.ItemDataRole.UserRole)))
+        t.addWidget(self.upload_list, 1)
+        for text, action in (("Use as PNG", self._set_transform_image),
+                             ("Use as Overlay", self._set_overlay_image),
+                             ("Remove from list", self._forget_upload)):
+            btn = QPushButton(text)
+            btn.clicked.connect(lambda _c=False, fn=action: self._with_upload(fn))
+            t.addWidget(btn)
+        saved = [self.settings.get("overlay_image_path")]
+        saved += [p.get("path") for p in self.settings.get("add_pngs", []) if isinstance(p, dict)]
+        saved += list(self.settings.get("uploads", []))
+        for path in saved:
+            if isinstance(path, str) and os.path.isfile(path):
+                self._show_upload(path)
+        return tab
 
-        cam_box = QFrame()
-        cam_lay = QVBoxLayout(cam_box)
-        cam_lay.setContentsMargins(10, 8, 10, 8)
-        cam_lay.setSpacing(6)
-        cam_lay.addWidget(QLabel("Camera / Output"))
-        cam_row = QHBoxLayout()
-        cam_row.addWidget(QLabel("Input:"))
-        self.cam_combo = QComboBox()
-        for c in self.available_cameras:
-            self.cam_combo.addItem(platform_layer.camera_label(c), c)
-        if not self.available_cameras:
-            self.cam_combo.addItem("(no cameras found)", -1)
-        cam_row.addWidget(self.cam_combo, 1)
-        cam_lay.addLayout(cam_row)
-        row2 = QHBoxLayout()
-        self.start_btn = QPushButton("Start")
-        self.start_btn.clicked.connect(self._start)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self._stop)
-        row2.addWidget(self.start_btn)
-        row2.addWidget(self.stop_btn)
-        cam_lay.addLayout(row2)
-        t.addWidget(cam_box)
+    def _upload_images(self):
+        paths, _filt = QFileDialog.getOpenFileNames(
+            self, "Upload images", str(Path.home()),
+            "Image files (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)")
+        for path in paths:
+            self._remember_upload(path)
 
-        qx = QFrame()
-        qx_lay = QVBoxLayout(qx)
-        qx_lay.setContentsMargins(10, 8, 10, 8)
-        qx_lay.setSpacing(6)
-        qx_lay.addWidget(QLabel("Quick Toggles"))
-        for name in ("goku_teleport", "face_pixelate", "glitch", "ascii", "text_overlay"):
-            row = QHBoxLayout()
-            btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
-            btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
-            row.addWidget(btn)
-            if name == "face_pixelate":
-                # Pixel block size dropdown (16/32/64) — updates preview live.
-                row.addWidget(QLabel("Pixel size:"))
-                self.pixel_size_combo = QComboBox()
-                self.pixel_size_combo.addItems(["8", "16", "32", "64"])
-                self.pixel_size_combo.setCurrentText("32")
-                self.pixel_size_combo.currentTextChanged.connect(
-                    self._on_pixel_size_changed)
-                row.addWidget(self.pixel_size_combo)
-            qx_lay.addLayout(row)
-            self._toggle_buttons[name] = btn
-        release_btn = QPushButton("Release All")
-        release_btn.clicked.connect(self._release_all_effects)
-        qx_lay.addWidget(release_btn)
-        t.addWidget(qx)
+    def _show_upload(self, path: str):
+        items = getattr(self, "upload_list", None)
+        if not _widget_alive(items):
+            return
+        for i in range(items.count()):
+            if items.item(i).data(Qt.ItemDataRole.UserRole) == path:
+                return
+        item = QListWidgetItem(QIcon(path), "")
+        item.setData(Qt.ItemDataRole.UserRole, path)
+        item.setToolTip(os.path.basename(path))
+        items.addItem(item)
 
-        ov = QFrame()
-        ov_lay = QVBoxLayout(ov)
-        ov_lay.addWidget(QLabel("Overlay Effects"))
-        for name in ("face_overlay", "full_overlay"):
-            btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
-            btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
-            ov_lay.addWidget(btn)
-            self._toggle_buttons[name] = btn
+    def _remember_upload(self, path: str):
+        uploads = self.settings.setdefault("uploads", [])
+        if path not in uploads:
+            uploads.append(path)
+            self._save_settings()
+        self._show_upload(path)
+
+    def _with_upload(self, action):
+        item = self.upload_list.currentItem()
+        if item is not None:
+            action(item.data(Qt.ItemDataRole.UserRole))
+
+    def _forget_upload(self, path: str):
+        uploads = self.settings.get("uploads", [])
+        if path in uploads:
+            uploads.remove(path)
+            self._save_settings()
+        self.upload_list.takeItem(self.upload_list.currentRow())
+
+    @staticmethod
+    def _og_split_tab():
+        """A tab with options on the left and a preview on the right."""
+        tab = QWidget()
+        row = QHBoxLayout(tab)
+        row.setContentsMargins(8, 8, 8, 8)
+        left = QVBoxLayout()
+        right = QVBoxLayout()
+        row.addLayout(left, 1)
+        row.addLayout(right)
+        return tab, left, right
+
+    def _og_add_preview(self, right, empty_text):
+        label = self._og_make_preview_label()
+        label.setFixedSize(260, 180)
+        caption = QLabel(empty_text)
+        caption.setFixedWidth(260)
+        caption.setWordWrap(True)
+        caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        right.addWidget(label)
+        right.addWidget(caption)
+        right.addStretch(1)
+        return label, caption
+
+    def _og_build_overlay_tab(self, name):
+        """Face Overlay / Full Overlay tab. Both use the same overlay image."""
+        tab, left, right = self._og_split_tab()
+        btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
+        btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
+        left.addWidget(btn)
+        self._toggle_buttons[name] = btn
         pick_btn = QPushButton("Pick Overlay Image")
         pick_btn.clicked.connect(self._pick_overlay_image)
-        ov_lay.addWidget(pick_btn)
-        # Live preview of the shared overlay image (Face Overlay / Full Overlay).
-        # Vertical layout with a capped box: the pixmap never widens the panel,
-        # and the caption wraps underneath instead of adding to the row width.
-        ov_lay.addWidget(QLabel("Preview:"))
-        self.overlay_preview_label = self._og_make_preview_label()
-        ov_lay.addWidget(self.overlay_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.overlay_caption = QLabel("No overlay image selected")
-        self.overlay_caption.setWordWrap(True)
-        self.overlay_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        ov_lay.addWidget(self.overlay_caption)
+        left.addWidget(pick_btn)
         fade_row = QHBoxLayout()
         fade_row.addWidget(QLabel("Fade seconds:"))
-        self.fade_spin = QDoubleSpinBox()
-        self.fade_spin.setRange(0.0, 10.0)
-        self.fade_spin.setSingleStep(0.1)
-        self.fade_spin.setValue(float(self.settings.get("fade_seconds", 1.0)))
-        self.fade_spin.valueChanged.connect(self._on_fade_changed)
-        fade_row.addWidget(self.fade_spin)
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, 10.0)
+        spin.setSingleStep(0.1)
+        spin.setValue(float(self.settings.get("fade_seconds", 1.0)))
+        fade_row.addWidget(spin)
         fade_row.addStretch(1)
-        ov_lay.addLayout(fade_row)
-        t.addWidget(ov)
+        left.addLayout(fade_row)
+        left.addStretch(1)
+        preview = self._og_add_preview(right, "No overlay image selected")
+        if name == "face_overlay":
+            self.fade_spin = spin
+            spin.valueChanged.connect(self._on_fade_changed)
+            self.overlay_preview_label, self.overlay_caption = preview
+        else:
+            # one shared fade value: keep the two boxes in step
+            spin.valueChanged.connect(self.fade_spin.setValue)
+            self.fade_spin.valueChanged.connect(spin.setValue)
+            self.full_preview_label, self.full_caption = preview
+        return tab
 
+    def _og_build_custom_tab(self):
+        tab, left, right = self._og_split_tab()
         # Add PNG: stack as many as you want, click a row to boss it around.
         tx = QFrame()
         tx_lay = QVBoxLayout(tx)
-        tx_lay.addWidget(QLabel("Add PNG"))
+        tx_lay.addWidget(QLabel("Custom Overlay"))
         _tx_btn = QPushButton(f"{self.TOGGLE_LABELS['transform_png']}: OFF")
         _tx_btn.clicked.connect(lambda _c=False: self._toggle_effect("transform_png"))
         tx_lay.addWidget(_tx_btn)
@@ -1894,15 +1933,6 @@ class AyecamQt(QMainWindow):
         self.add_png_list_layout.setContentsMargins(0, 0, 0, 0)
         self.add_png_list_layout.setSpacing(4)
         tx_lay.addWidget(self.add_png_list_container)
-
-        # Preview of the currently selected Add PNG.
-        tx_lay.addWidget(QLabel("Selected PNG preview:"))
-        self.transform_preview_label = self._og_make_preview_label()
-        tx_lay.addWidget(self.transform_preview_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.transform_caption = QLabel("No PNGs added")
-        self.transform_caption.setWordWrap(True)
-        self.transform_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        tx_lay.addWidget(self.transform_caption)
 
         # Size is per-PNG, so one giant sticker does not bully the rest.
         size_row = QHBoxLayout()
@@ -1974,9 +2004,132 @@ class AyecamQt(QMainWindow):
         tx_fade_row.addWidget(self.transform_fade_spin)
         tx_fade_row.addStretch(1)
         tx_lay.addLayout(tx_fade_row)
-        t.addWidget(tx)
 
-        t.addWidget(self._build_text_overlay_panel())
+        left.addWidget(tx)
+        left.addStretch(1)
+        self.transform_preview_label, self.transform_caption = self._og_add_preview(
+            right, "No PNGs added")
+        return tab
+
+    def _og_build_text_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        quick = self._toggle_buttons.get("text_overlay")
+        panel = self._build_text_overlay_panel(compact=True)
+        if quick is not None:  # keep the Quick Toggles button in step too
+            self._extra_toggles = [("text_overlay", quick)]
+        # spread the panel over two columns so it fits the short bottom area
+        old = panel.layout()
+        rest = [old.takeAt(5) for _ in range(old.count() - 5)]
+        columns = QHBoxLayout()
+        second = QVBoxLayout()
+        for item in rest:
+            if item.widget() is not None:
+                second.addWidget(item.widget())
+            else:
+                second.addLayout(item.layout())
+        second.addStretch(1)
+        first = QVBoxLayout()
+        while old.count():
+            item = old.takeAt(0)
+            if item.widget() is not None:
+                first.addWidget(item.widget())
+            else:
+                first.addLayout(item.layout())
+        first.addStretch(1)
+        columns.addLayout(first, 1)
+        columns.addLayout(second, 1)
+        old.addLayout(columns)
+        t.addWidget(panel)
+        t.addStretch(1)
+        return tab
+
+    @staticmethod
+    def _two_column_buttons(root):
+        """Turn every stack of full-width buttons into two columns."""
+        for lay in root.findChildren(QVBoxLayout):
+            i = 0
+            while i < lay.count():
+                run = []
+                while i + len(run) < lay.count():
+                    widget = lay.itemAt(i + len(run)).widget()
+                    if not isinstance(widget, QPushButton):
+                        break
+                    run.append(widget)
+                if len(run) > 1:
+                    for _ in run:
+                        lay.takeAt(i)
+                    grid = QGridLayout()
+                    grid.setSpacing(6)
+                    for n, btn in enumerate(run):
+                        grid.addWidget(btn, n // 2, n % 2)
+                    lay.insertLayout(i, grid)
+                i += 1
+
+    def _og_build_effects_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        t.setSpacing(6)
+
+        cam_box = QFrame()
+        cam_lay = QVBoxLayout(cam_box)
+        cam_lay.setContentsMargins(10, 8, 10, 8)
+        cam_lay.setSpacing(6)
+        cam_lay.addWidget(QLabel("Camera / Output"))
+        cam_row = QHBoxLayout()
+        cam_row.addWidget(QLabel("Input:"))
+        self.cam_combo = QComboBox()
+        for c in self.available_cameras:
+            self.cam_combo.addItem(platform_layer.camera_label(c), c)
+        if not self.available_cameras:
+            self.cam_combo.addItem("(no cameras found)", -1)
+        cam_row.addWidget(self.cam_combo, 1)
+        cam_lay.addLayout(cam_row)
+        row2 = QHBoxLayout()
+        self.start_btn = QPushButton("Start")
+        self.start_btn.clicked.connect(self._start)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self._stop)
+        row2.addWidget(SegSwitch((self.start_btn, self.stop_btn)))
+        row2.addStretch(1)
+        self.start_btn.clicked.connect(self._sync_run_switch)
+        self.stop_btn.clicked.connect(self._sync_run_switch)
+        self.stop_btn.setChecked(True)
+        cam_lay.addLayout(row2)
+        t.addWidget(cam_box)
+
+        qx = QFrame()
+        qx_lay = QVBoxLayout(qx)
+        qx_lay.setContentsMargins(10, 8, 10, 8)
+        qx_lay.setSpacing(6)
+        qx_lay.addWidget(QLabel("Quick Toggles"))
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        names = ("goku_teleport", "face_pixelate", "glitch", "ascii", "text_overlay")
+        for n, name in enumerate(names):
+            btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
+            btn.clicked.connect(lambda _c=False, e=name: self._toggle_effect(e))
+            grid.addWidget(btn, n // 2, n % 2)
+            self._toggle_buttons[name] = btn
+        release_btn = QPushButton("Release All")
+        release_btn.clicked.connect(self._release_all_effects)
+        grid.addWidget(release_btn, len(names) // 2, len(names) % 2)
+        qx_lay.addLayout(grid)
+        # Pixel block size for Face Pixelate; updates the preview live.
+        size_row = QHBoxLayout()
+        size_row.addWidget(QLabel("Pixel size:"))
+        self.pixel_size_combo = QComboBox()
+        self.pixel_size_combo.addItems(["8", "16", "32", "64"])
+        self.pixel_size_combo.setCurrentText("32")
+        self.pixel_size_combo.currentTextChanged.connect(self._on_pixel_size_changed)
+        size_row.addWidget(self.pixel_size_combo)
+        size_row.addStretch(1)
+        qx_lay.addLayout(size_row)
+        t.addWidget(qx)
+
         bg = QFrame()
         bg_lay = QVBoxLayout(bg)
         bg_lay.addWidget(QLabel("Background"))
@@ -2004,23 +2157,7 @@ class AyecamQt(QMainWindow):
         bg_lay.addWidget(self.bg_status_label)
         t.addWidget(bg)
 
-        plug = QFrame()
-        plug_lay = QVBoxLayout(plug)
-        plug_lay.addWidget(QLabel("Plugins / Scripts"))
-        import_btn = QPushButton("Import Script (.py)")
-        import_btn.clicked.connect(self._import_script)
-        plug_lay.addWidget(import_btn)
-        self.effects_label = QLabel(f"Effects: {len(self.effect_names)} loaded")
-        plug_lay.addWidget(self.effects_label)
-        t.addWidget(plug)
-
-        log_box = QFrame()
-        log_lay = QVBoxLayout(log_box)
-        log_lay.addWidget(QLabel("Status"))
-        self.status_text = QTextEdit()
-        self.status_text.setReadOnly(True)
-        log_lay.addWidget(self.status_text, 1)
-        t.addWidget(log_box, 1)
+        t.addStretch(1)
         return tab
 
     def _build_text_overlay_panel(self, compact: bool = False):
@@ -2171,7 +2308,7 @@ class AyecamQt(QMainWindow):
 
     def _og_build_gestures_tab(self):
         tab = QWidget()
-        t = QVBoxLayout(tab)
+        t = QHBoxLayout(tab)
         t.setContentsMargins(8, 8, 8, 8)
         toggles = QFrame()
         toggles_lay = QVBoxLayout(toggles)
@@ -2183,6 +2320,42 @@ class AyecamQt(QMainWindow):
         self.gestures_enabled_cb.toggled.connect(self._on_gestures_enabled_toggled)
         toggles_lay.addWidget(self.gestures_enabled_cb)
 
+        t.addWidget(toggles, 0, Qt.AlignmentFlag.AlignTop)
+        side = QVBoxLayout()
+        t.addLayout(side, 1)
+
+        self.gesture_table = QTableWidget(0, 4)
+        self.gesture_table.setHorizontalHeaderLabels(
+            ["Gesture", "Effect", "Active", "Mode"])
+        hdr = self.gesture_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.gesture_table.setColumnWidth(3, 144)
+        self.gesture_table.setMinimumWidth(320)
+        self.gesture_table.verticalHeader().setVisible(False)
+        hdr.hide()
+        self.gesture_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        side.addWidget(self.gesture_table, 1)
+        btn_row = QHBoxLayout()
+        save_btn = QPushButton("Save Bindings")
+        save_btn.clicked.connect(self._save_bindings)
+        reset_btn = QPushButton("Reset to Defaults")
+        reset_btn.clicked.connect(self._reset_bindings)
+        btn_row.addWidget(save_btn)
+        btn_row.addWidget(reset_btn)
+        toggles_lay.addLayout(btn_row)
+        self._rebuild_gesture_rows()
+        return tab
+
+    def _og_build_air_tab(self):
+        tab = QWidget()
+        t = QVBoxLayout(tab)
+        t.setContentsMargins(8, 8, 8, 8)
+        toggles = QFrame()
+        toggles_lay = QVBoxLayout(toggles)
+        toggles_lay.setContentsMargins(10, 8, 10, 8)
         self.air_draw_enabled_cb = QCheckBox("Enable air draw / erase")
         self.air_draw_enabled_cb.setChecked(bool(self.settings.get("air_draw_enabled", False)))
         self.air_draw_enabled_cb.toggled.connect(self._on_air_draw_enabled_toggled)
@@ -2208,9 +2381,11 @@ class AyecamQt(QMainWindow):
         self.air_draw_draw_btn.toggled.connect(self._on_air_draw_tool_toggled)
         self.air_draw_erase_btn.toggled.connect(self._on_air_draw_tool_toggled)
         self.air_draw_auto_btn.toggled.connect(self._on_air_draw_tool_toggled)
-        air_mode_row.addWidget(self.air_draw_draw_btn)
-        air_mode_row.addWidget(self.air_draw_erase_btn)
-        air_mode_row.addWidget(self.air_draw_auto_btn)
+        tools = (self.air_draw_draw_btn, self.air_draw_erase_btn, self.air_draw_auto_btn)
+        group = QButtonGroup(toggles)
+        for tool in tools:
+            group.addButton(tool)
+        air_mode_row.addWidget(SegSwitch(tools))
         air_mode_row.addStretch(1)
         toggles_lay.addLayout(air_mode_row)
 
@@ -2239,28 +2414,7 @@ class AyecamQt(QMainWindow):
         hint.setWordWrap(True)
         toggles_lay.addWidget(hint)
         t.addWidget(toggles)
-
-        self.gesture_table = QTableWidget(0, 4)
-        self.gesture_table.setHorizontalHeaderLabels(
-            ["Gesture", "Mode", "Effect", "Active"])
-        hdr = self.gesture_table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self.gesture_table.setMinimumWidth(320)
-        self.gesture_table.verticalHeader().setVisible(False)
-        self.gesture_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        t.addWidget(self.gesture_table, 1)
-        btn_row = QHBoxLayout()
-        save_btn = QPushButton("Save Bindings")
-        save_btn.clicked.connect(self._save_bindings)
-        reset_btn = QPushButton("Reset to Defaults")
-        reset_btn.clicked.connect(self._reset_bindings)
-        btn_row.addWidget(save_btn)
-        btn_row.addWidget(reset_btn)
-        t.addLayout(btn_row)
-        self._rebuild_gesture_rows()
+        t.addStretch(1)
         return tab
 
     def _og_build_soundboard_tab(self):
@@ -2450,6 +2604,69 @@ class AyecamQt(QMainWindow):
         t.addStretch(1)
         return tab
 
+    def _og_build_extensions_tab(self):
+        tab = QWidget()
+        row = QHBoxLayout(tab)
+        row.setContentsMargins(8, 8, 8, 8)
+        left = QVBoxLayout()
+        for text, slot in (("Add Script", self._import_script),
+                           ("Remove Script", self._remove_script),
+                           ("Reload", self._reload_scripts)):
+            btn = QPushButton(text)
+            btn.clicked.connect(lambda _c=False, fn=slot: fn())
+            left.addWidget(btn)
+        self.effects_label = QLabel(f"Effects: {len(self.effect_names)} loaded")
+        left.addWidget(self.effects_label)
+        left.addStretch(1)
+        row.addLayout(left, 1)
+        self.script_list = QListWidget()
+        row.addWidget(self.script_list, 2)
+        self._refresh_script_list()
+        return tab
+
+    def _refresh_script_list(self):
+        widget = getattr(self, "script_list", None)
+        if not _widget_alive(widget):
+            return
+        widget.clear()
+        added = self.settings.get("extensions", [])
+        if not os.path.isdir(EFFECTS_DIR):
+            return
+        for name in sorted(os.listdir(EFFECTS_DIR)):
+            if name.endswith(".py") and not name.startswith("_"):
+                item = QListWidgetItem(name if name in added else f"{name}  (built-in)")
+                item.setData(Qt.ItemDataRole.UserRole, name)
+                widget.addItem(item)
+
+    def _reload_scripts(self):
+        try:
+            self._refresh_effects_list()
+        except Exception as exc:
+            self._warn_popup("Reload failed", str(exc))
+        self._refresh_script_list()
+
+    def _remove_script(self):
+        item = self.script_list.currentItem()
+        if item is None:
+            return
+        name = item.data(Qt.ItemDataRole.UserRole)
+        added = self.settings.get("extensions", [])
+        if name not in added:
+            self._warn_popup("Remove script", "Only scripts you added can be removed.")
+            return
+        if QMessageBox.question(self, "Remove script", f"Remove {name}?") != QMessageBox.StandardButton.Yes:
+            return
+        path = os.path.join(EFFECTS_DIR, name)
+        try:
+            os.replace(path, path + ".removed")  # kept on disk, no longer loaded
+        except OSError as exc:
+            self._warn_popup("Remove failed", str(exc))
+            return
+        added.remove(name)
+        self._save_settings()
+        self._reload_scripts()
+        self._log(f"Removed {name}. Restart the app to unload it completely.")
+
     def _og_build_api_tab(self):
         tab = QWidget()
         t = QVBoxLayout(tab)
@@ -2468,11 +2685,17 @@ class AyecamQt(QMainWindow):
             "POST /api/sounds/stop     → stop all playing sounds")
         info.setStyleSheet("font-family: 'DejaVu Sans Mono', monospace;")
         info.setWordWrap(True)
-        t.addWidget(info)
-        t.addWidget(QLabel("Requests:"))
+        t.addWidget(QLabel("Status"))
+        self.status_text = QTextEdit()
+        self.status_text.setReadOnly(True)
+        self.status_text.setMinimumHeight(180)
+        t.addWidget(self.status_text, 1)
+        t.addWidget(QLabel("API requests"))
         self.api_log = QTextEdit()
         self.api_log.setReadOnly(True)
+        self.api_log.setMinimumHeight(140)
         t.addWidget(self.api_log, 1)
+        t.addWidget(info)
         return tab
 
     def _og_make_preview_label(self):
@@ -2486,7 +2709,7 @@ class AyecamQt(QMainWindow):
         label.setFixedSize(280, 220)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet(
-            "background-color: #000; color: #888; border: 1px solid #444; "
+            "background-color: #0A090A; color: #838283; border: 1px solid #302E31; "
             "border-radius: 8px;")
         return label
 
@@ -2529,13 +2752,17 @@ class AyecamQt(QMainWindow):
                 label.clear()
                 caption.setText(empty_text)
                 return
-            label.setPixmap(self._og_scaled_pixmap(img))
+            label.setPixmap(self._og_scaled_pixmap(img, label.width() - 4, label.height() - 4))
             size = f"{img.shape[1]}x{img.shape[0]}"
             caption.setText(f"{self._og_short_display_name(path)} ({size})")
 
         _show(self.overlay_preview_label, self.overlay_caption,
               self._load_image_slot("face_overlay", "overlay_img"),
               self.overlay_path, "No overlay image selected")
+        if hasattr(self, "full_preview_label"):
+            _show(self.full_preview_label, self.full_caption,
+                  self._load_image_slot("full_overlay", "overlay_img"),
+                  self.overlay_path, "No overlay image selected")
         selected = self._get_selected_add_png_item()
         if selected is not None and selected.get("img") is not None:
             _show(self.transform_preview_label, self.transform_caption,
@@ -3009,13 +3236,21 @@ class AyecamQt(QMainWindow):
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             table.setItem(row, 0, name_item)
 
-            mode_cb = QComboBox()
-            mode_cb.addItems(TRIGGER_MODES)
-            mode_cb.setCurrentText(binding.get("mode", "hold"))
-            mode_cb.setToolTip(f"Trigger mode for {g}")
-            mode_cb.currentTextChanged.connect(
-                lambda txt, gg=g: self._set_binding(gg, mode=txt))
-            table.setCellWidget(row, 1, mode_cb)
+            mode_btns = []
+            group = QButtonGroup(table)
+            for mode in TRIGGER_MODES:
+                mb = QPushButton(str(mode).capitalize())
+                mb.setToolTip(f"{str(mode).capitalize()} trigger for {g}")
+                group.addButton(mb)
+                mode_btns.append(mb)
+            switch = SegSwitch(mode_btns)
+            current = binding.get("mode", "hold")
+            for mode, mb in zip(TRIGGER_MODES, mode_btns):
+                mb.setChecked(mode == current)
+                mb.clicked.connect(
+                    lambda _c=False, gg=g, m=mode: self._set_binding(gg, mode=m))
+            table.setCellWidget(row, 3, switch)
+            table.verticalHeader().setDefaultSectionSize(34)
 
             effect_cb = QComboBox()
             effect_cb.addItems(effect_values)
@@ -3023,12 +3258,12 @@ class AyecamQt(QMainWindow):
             effect_cb.setToolTip(f"Effect for {g}")
             effect_cb.currentTextChanged.connect(
                 lambda txt, gg=g: self._set_binding(gg, effect=txt))
-            table.setCellWidget(row, 2, effect_cb)
+            table.setCellWidget(row, 1, effect_cb)
 
             status_item = QTableWidgetItem("○")
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             status_item.setForeground(QColor("#999999"))
-            table.setItem(row, 3, status_item)
+            table.setItem(row, 2, status_item)
             self._gesture_status_items[g] = status_item
 
     def _set_binding(self, gesture, effect=None, mode=None):
@@ -4227,11 +4462,19 @@ class AyecamQt(QMainWindow):
         if not path:
             return
         try:
-            dst = os.path.join(EFFECTS_DIR, os.path.basename(path))
+            name = os.path.basename(path)
+            added = self.settings.setdefault("extensions", [])
+            dst = os.path.join(EFFECTS_DIR, name)
+            if os.path.exists(dst) and name not in added:
+                self._warn_popup("Import failed", f"{name} is a built-in script. Rename your file.")
+                return
             with open(path, "r", encoding="utf-8") as src, \
                     open(dst, "w", encoding="utf-8") as out:
                 out.write(src.read())
-            self._refresh_effects_list()
+            if name not in added:
+                added.append(name)
+                self._save_settings()
+            self._reload_scripts()
             self._log(f"Imported {os.path.basename(path)}")
         except Exception as exc:
             self._warn_popup("Import failed", str(exc))
@@ -4367,6 +4610,7 @@ class AyecamQt(QMainWindow):
                 if eff is not None:
                     eff.overlay_img = img
             self.overlay_path = path
+            self._remember_upload(path)
             self._refresh_image_previews()
             self._log(f"Overlay image set{source}: {os.path.basename(path)}")
         except Exception as exc:
@@ -4542,6 +4786,7 @@ class AyecamQt(QMainWindow):
             if img is None:
                 self._log(f"Failed to load PNG: {path}")
                 return
+            self._remember_upload(path)
             eff = self._get_add_png_effect()
             if eff is None or not hasattr(eff, "add_png"):
                 self._log("Add PNG effect not available")
@@ -4812,6 +5057,9 @@ class AyecamQt(QMainWindow):
           the text overlay is active, as long as the click is outside its box).
         - Dragging a PNG also selects it in the Add PNG panel.
         """
+        if event.type() == QEvent.Type.ToolTip and isinstance(obj, QPushButton):
+            QToolTip.showText(obj.mapToGlobal(QPoint(0, obj.height())), obj.toolTip(), obj)
+            return True
         preview = getattr(self, "preview_label", None)
         if _widget_alive(preview) and obj is preview:
             et = event.type()
@@ -5246,6 +5494,7 @@ class AyecamQt(QMainWindow):
         self.cam_combo.setEnabled(False)
         if hasattr(self, 'refresh_cam_btn'):
             self.refresh_cam_btn.setEnabled(False)
+        self._sync_run_switch()
         self._log(f"Started camera {platform_layer.camera_label(int(cam_idx))}.")
 
     def _toggle_preview_flip(self, checked):
@@ -5333,6 +5582,12 @@ class AyecamQt(QMainWindow):
         else:
             self._log("No cameras found. Plug one in and try Refresh.")
 
+    def _sync_run_switch(self, *_):
+        for attr, on in (("start_btn", self._running), ("stop_btn", not self._running)):
+            btn = getattr(self, attr, None)
+            if _widget_alive(btn):
+                btn.setChecked(on)
+
     def _on_worker_finished(self):
         if self.worker_thread is not None:
             self.worker_thread.quit()
@@ -5345,6 +5600,7 @@ class AyecamQt(QMainWindow):
             widget = getattr(self, attr, None)
             if _widget_alive(widget):
                 widget.setEnabled(enabled)
+        self._sync_run_switch()
 
     # ------------------------------------------------------------------ UI poll (33 ms)
 
@@ -5402,12 +5658,14 @@ class AyecamQt(QMainWindow):
                 anchor_label.setText(text)
 
         # sync toggle button labels with forced_effects (also covers API toggles)
-        for name, btn in list(self._toggle_buttons.items()):
+        for name, btn in list(self._toggle_buttons.items()) + getattr(self, "_extra_toggles", []):
             if not _widget_alive(btn):
                 continue
             on = bool(self.forced_effects.get(name, False))
             if name == "transform_png":
                 on = on or bool(self.forced_effects.get("add_png", False))
+            btn.setCheckable(True)
+            btn.setChecked(on)
             text = f"{self.TOGGLE_LABELS[name]}: {'ON' if on else 'OFF'}"
             if btn.text() != text:
                 btn.setText(text)
