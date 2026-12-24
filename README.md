@@ -15,9 +15,26 @@ Ayecam applies real-time effects to your webcam and can output the result as a v
 - **Add PNG:** multiple PNGs, drag to move, corner-resize handles, per-PNG size/anchor/offset, optional anchor (auto/bottom/middle/off), and per-PNG fade.
 - **Text Overlay:** draggable topmost text with font, size, color, bold/italic/shadow, and left/center/right alignment.
 - **Disappear:** manual toggle that hides/shows you using a captured background (independent of PNGs).
+- **ASCII:** silhouette-only ASCII effect (uses the person segmentation mask) with tight character spacing; available in Quick Toggles and bindable to gestures.
 - Face pixelate, overlays, glitch, and other effects.
 - Presets (save/load/import/export), themes (Monochrome/Noctalia/Christmas Dark/Blue), New/Classic UI modes, screenshots, camera refresh/flip/shortcuts.
 - Gesture bindings + soundboard support.
+- **Air draw / erase** (Gestures → **Hand controls**): draw in the air with your hand, with its own on/off switch separate from **Enable hand gesture effects** so the two don't conflict.
+
+### Air draw / erase
+
+In the **Gestures** tab under **Hand controls**:
+
+- **Enable hand gesture effects** — master switch for gesture-triggered effects.
+- **Enable air draw / erase** — master switch for air drawing/erasing (independent of gesture effects).
+- **Draw / Erase / Auto** — mutually exclusive tool buttons; picking one also enables air draw.
+  - **Draw:** pinch thumb + index to draw.
+  - **Erase:** make a closed fist to erase.
+  - **Auto:** pinch to draw and closed fist to erase without switching tools.
+- **Stroke** — color picker (applies to new lines only) and shared **Thickness** (px) for new stroke width and eraser size.
+- **Clear Drawing** — removes all strokes.
+
+The cursor sits at the midpoint between thumb and index: a thin black ring when idle, green center while pinching, and a red circle while erasing.
 
 ## Windows (easiest, for Discord)
 
