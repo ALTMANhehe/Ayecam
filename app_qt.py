@@ -1685,17 +1685,20 @@ class AyecamQt(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QHBoxLayout(central)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(10)
 
         # ---- preview (left) ----
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         self.preview_label = QLabel("Preview")
-        self.preview_label.setMinimumSize(360, 270)
+        self.preview_label.setMinimumSize(420, 315)
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setStyleSheet("background-color: #000; color: #fff;")
+        self.preview_label.setStyleSheet(
+            "background-color: #000; color: #aaa; "
+            "border: 1px solid #333333; border-radius: 10px;"
+        )
         self.preview_label.setScaledContents(False)
         self.preview_label.setMouseTracking(True)
         self.preview_label.installEventFilter(self)
@@ -1725,6 +1728,8 @@ class AyecamQt(QMainWindow):
 
         cam_box = QFrame()
         cam_lay = QVBoxLayout(cam_box)
+        cam_lay.setContentsMargins(10, 8, 10, 8)
+        cam_lay.setSpacing(6)
         cam_lay.addWidget(QLabel("Camera / Output"))
         cam_row = QHBoxLayout()
         cam_row.addWidget(QLabel("Input:"))
@@ -1748,6 +1753,8 @@ class AyecamQt(QMainWindow):
 
         qx = QFrame()
         qx_lay = QVBoxLayout(qx)
+        qx_lay.setContentsMargins(10, 8, 10, 8)
+        qx_lay.setSpacing(6)
         qx_lay.addWidget(QLabel("Quick Toggles"))
         for name in ("goku_teleport", "face_pixelate", "glitch", "ascii", "text_overlay"):
             row = QHBoxLayout()
@@ -2251,7 +2258,11 @@ class AyecamQt(QMainWindow):
         def section(title):
             frame = QFrame()
             lay = QVBoxLayout(frame)
-            lay.addWidget(QLabel(title))
+            lay.setContentsMargins(10, 8, 10, 8)
+            lay.setSpacing(6)
+            lbl = QLabel(title)
+            lbl.setStyleSheet("font-size: 13px; font-weight: 600; padding: 2px 0px;")
+            lay.addWidget(lbl)
             t.addWidget(frame)
             return lay
 
@@ -2265,7 +2276,7 @@ class AyecamQt(QMainWindow):
         lay.addLayout(row)
         self.custom_theme_box = QFrame()
         custom_lay = QVBoxLayout(self.custom_theme_box)
-        custom_lay.setContentsMargins(6, 6, 6, 6)
+        custom_lay.setContentsMargins(10, 6, 10, 6)
         custom_lay.setSpacing(4)
         custom_lay.addWidget(QLabel("Custom colors"))
         self._custom_color_buttons = {}
@@ -2410,7 +2421,8 @@ class AyecamQt(QMainWindow):
         label.setFixedSize(280, 220)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet(
-            "background-color: #000; color: #aaa; border: 1px solid #444;")
+            "background-color: #000; color: #888; border: 1px solid #444; "
+            "border-radius: 8px;")
         return label
 
     @staticmethod
@@ -3105,7 +3117,11 @@ class AyecamQt(QMainWindow):
         def section(title):
             frame = QFrame()
             lay = QVBoxLayout(frame)
-            lay.addWidget(QLabel(title))
+            lay.setContentsMargins(10, 8, 10, 8)
+            lay.setSpacing(6)
+            lbl = QLabel(title)
+            lbl.setStyleSheet("font-size: 13px; font-weight: 600; padding: 2px 0px;")
+            lay.addWidget(lbl)
             t.addWidget(frame)
             return lay
 
@@ -3119,7 +3135,7 @@ class AyecamQt(QMainWindow):
         lay.addLayout(row)
         self.custom_theme_box = QFrame()
         custom_lay = QVBoxLayout(self.custom_theme_box)
-        custom_lay.setContentsMargins(6, 6, 6, 6)
+        custom_lay.setContentsMargins(10, 6, 10, 6)
         custom_lay.setSpacing(4)
         custom_lay.addWidget(QLabel("Custom colors"))
         self._custom_color_buttons = {}
@@ -4194,7 +4210,8 @@ class AyecamQt(QMainWindow):
         label.setFixedSize(120, 90)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet(
-            "background-color: #000; color: #aaa; border: 1px solid #444;")
+            "background-color: #000; color: #888; border: 1px solid #444; "
+            "border-radius: 8px;")
         return label
 
     @staticmethod
