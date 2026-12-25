@@ -33,7 +33,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(HERE, ".."))
 MODEL_FACE_PATH = os.path.join(PROJECT_ROOT, "face_detector.tflite")
 
 HOLD_SECONDS = 0.0    # keep pixelating the last box this long after losing the face (0 = immediate whole-frame blur)
-MIN_CONFIDENCE = 0.5   # detector threshold; 0.3 fired on non-faces
+MIN_CONFIDENCE = 0.35   # detector threshold; lower catches partial / edge faces
 SMOOTH_ALPHA = 0.55    # how fast a stored box eases toward a fresh detection
 CONFIRM_FRAMES = 1     # pixelate on first detection sighting (reappear immediately)
 SNAP_DISTANCE = 40.0   # center jump (px) beyond this snaps instead of easing
@@ -227,13 +227,14 @@ class FacePixelateEffect(Effect):
             if not tr.get("confirmed", False):
                 # Tentative tracks (seen only once) never censor.
                 continue
-            if person_mask is not None:
-                # Skip boxes whose center is off the segmented person body.
+            if person_mask is not None and int(np.count_nonzero(person_mask)) > 0:
+                # Skip boxes whose center is clearly off the segmented person body.
+                # Allow a soft margin so partial/edge faces aren't dropped.
                 cx = tr["box"][0] + tr["box"][2] / 2.0
                 cy = tr["box"][1] + tr["box"][3] / 2.0
                 ci, cj = int(round(cx)), int(round(cy))
                 alpha = person_mask[cj, ci] if 0 <= cj < person_mask.shape[0] and 0 <= ci < person_mask.shape[1] else 0
-                if not alpha:
+                if alpha < 32:  # < ~12% mask confidence at center → likely background
                     continue
             boxes.append((int(round(tr["box"][0])), int(round(tr["box"][1])),
                           int(round(tr["box"][2])), int(round(tr["box"][3]))))
