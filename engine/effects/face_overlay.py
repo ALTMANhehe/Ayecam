@@ -24,7 +24,7 @@ from mediapipe.tasks.python.core.base_options import BaseOptions
 from engine.effects.base import Effect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(HERE, ".."))
+PROJECT_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 MODEL_FACE_PATH = os.path.join(PROJECT_ROOT, "face_detector.tflite")
 
 # Pick an overlay image (PNG with alpha channel preferred)

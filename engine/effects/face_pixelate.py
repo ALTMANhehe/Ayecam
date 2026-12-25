@@ -29,7 +29,7 @@ from engine.effects.base import Effect
 
 # Path to model relative to project root / effects directory
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(HERE, ".."))
+PROJECT_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 MODEL_FACE_PATH = os.path.join(PROJECT_ROOT, "face_detector.tflite")
 
 HOLD_SECONDS = 0.0    # keep pixelating the last box this long after losing the face (0 = immediate whole-frame blur)
