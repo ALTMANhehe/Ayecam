@@ -342,7 +342,7 @@ class AyecamWorker(QObject):
         def _effect_priority(name):
             if name == "face_pixelate":
                 return 0
-            if name == "disappear":
+            if name in ("disappear", "watchdog-Ayelinn(WIP)"):
                 return 1  # replaces you with the background, beneath overlays
             if name in ("face_overlay", "full_overlay", "transform_png", "add_png"):
                 return 2

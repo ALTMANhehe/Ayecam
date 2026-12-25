@@ -180,6 +180,7 @@ class AyecamQt(TabsMixin, HandlersMixin, QMainWindow):
         "text_overlay": "Text Overlay",
         "disappear": "Disappear",
         "ascii": "ASCII",
+        "watchdog-Ayelinn(WIP)": "watchdog-Ayelinn(WIP)",
     }
 
     def __init__(self):

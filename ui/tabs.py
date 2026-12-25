@@ -799,7 +799,8 @@ class TabsMixin:
         qx_lay.setSpacing(5)
         row = QHBoxLayout()
         row.addWidget(QLabel("Toggles:"))
-        for i, name in enumerate(("goku_teleport", "face_pixelate", "glitch", "text_overlay")):
+        for i, name in enumerate(("goku_teleport", "face_pixelate", "glitch",
+                                  "watchdog-Ayelinn(WIP)", "text_overlay")):
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, n=name: self._toggle_effect(n))
             row.addWidget(btn)
@@ -2617,7 +2618,8 @@ class TabsMixin:
         qx_lay.addWidget(QLabel("Quick Toggles"))
         grid = QGridLayout()
         grid.setSpacing(6)
-        names = ("goku_teleport", "face_pixelate", "glitch", "ascii", "text_overlay")
+        names = ("goku_teleport", "face_pixelate", "glitch", "ascii",
+                 "watchdog-Ayelinn(WIP)", "text_overlay")
         for n, name in enumerate(names):
             btn = QPushButton(f"{self.TOGGLE_LABELS[name]}: OFF")
             btn.clicked.connect(lambda _c=False, e=name: self._toggle_effect(e))
