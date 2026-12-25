@@ -32,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(HERE, ".."))
 MODEL_FACE_PATH = os.path.join(PROJECT_ROOT, "face_detector.tflite")
 
-HOLD_SECONDS = 0.75    # keep pixelating the last box this long after losing the face
+HOLD_SECONDS = 0.0    # keep pixelating the last box this long after losing the face (0 = immediate whole-frame blur)
 MIN_CONFIDENCE = 0.5   # detector threshold; 0.3 fired on non-faces
 SMOOTH_ALPHA = 0.55    # how fast a stored box eases toward a fresh detection
 CONFIRM_FRAMES = 2     # consecutive sightings required before pixelating
