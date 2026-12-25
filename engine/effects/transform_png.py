@@ -26,7 +26,7 @@ import uuid
 import cv2
 import numpy as np
 
-from effect_base import Effect, feet_in_frame, mask_alpha, person_bounds
+from engine.effects.base import Effect, feet_in_frame, mask_alpha, person_bounds
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_IMAGE_PATH = os.path.join(HERE, "assets", "transform.png")

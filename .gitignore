@@ -26,3 +26,6 @@ screenshots/
 # scene presets (saved by app)
 presets.json
 presets.json.tmp
+
+# Runtime/user settings (local only)
+settings.json

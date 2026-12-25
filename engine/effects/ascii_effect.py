@@ -8,7 +8,7 @@ based on frame brightness. Uses the existing person segmentation mask
 import cv2
 import numpy as np
 
-from effect_base import Effect, mask_alpha
+from engine.effects.base import Effect, mask_alpha
 
 ASCII_RAMP = " .:-=+*#%@"
 STEP_X = 5

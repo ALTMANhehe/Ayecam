@@ -7,7 +7,7 @@ import os
 
 import numpy as np
 
-from app_config import BUILT_IN_GESTURES, GESTURES_FILE, TRIGGER_MODES
+from app.config import BUILT_IN_GESTURES, GESTURES_FILE, TRIGGER_MODES
 
 
 def _joint_angle_degrees(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:

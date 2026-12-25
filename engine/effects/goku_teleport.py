@@ -24,7 +24,7 @@ Plugin contract (see effects/__init__.py):
 import cv2
 import numpy as np
 
-from effect_base import Effect
+from engine.effects.base import Effect
 
 # Burst timing (seconds). The lines hold at full strength briefly, then
 # ease out with a squared falloff.

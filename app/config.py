@@ -12,23 +12,29 @@ from pathlib import Path
 def _app_base_dir() -> str:
     if getattr(sys, "frozen", False):
         return str(Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)))
-    return str(Path(__file__).resolve().parent)
+    # app/config.py -> project root
+    return str(Path(__file__).resolve().parent.parent)
 
 
 def _writable_dir() -> str:
     if getattr(sys, "frozen", False):
         # Keep settings alongside the exe so the portable folder is self-contained.
         return str(Path(sys.executable).resolve().parent)
-    return str(Path(__file__).resolve().parent)
+    # project root (portable/dev)
+    return str(Path(__file__).resolve().parent.parent)
 
 
 HERE = _app_base_dir()
 WRITABLE_DIR = _writable_dir()
-EFFECTS_DIR = os.path.join(HERE, "effects")
+EFFECTS_DIR = os.path.join(HERE, "engine", "effects")
+CONFIG_DIR = os.path.join(HERE, "config")
 if EFFECTS_DIR not in sys.path:
     sys.path.insert(0, EFFECTS_DIR)
 
-GESTURES_FILE = os.path.join(WRITABLE_DIR, "gestures.json")
+# Prefer config/gestures.json (tracked/default), fall back to legacy root/writable location.
+_gestures_default = os.path.join(CONFIG_DIR, "gestures.json")
+_gestures_legacy = os.path.join(WRITABLE_DIR, "gestures.json")
+GESTURES_FILE = _gestures_default if os.path.exists(_gestures_default) else _gestures_legacy
 
 MODEL_HAND = os.path.join(HERE, "hand_landmarker.task")
 MODEL_SEG = os.path.join(HERE, "selfie_segmenter.tflite")

@@ -25,7 +25,7 @@ Plugin contract (see effects/__init__.py):
 import cv2
 import numpy as np
 
-from effect_base import Effect, mask_alpha, person_bounds
+from engine.effects.base import Effect, mask_alpha, person_bounds
 
 # Burst timing (seconds). The glitch holds at full strength briefly, then
 # eases out with a squared falloff.

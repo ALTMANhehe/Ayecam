@@ -25,7 +25,7 @@ from mediapipe.tasks.python import vision
 from mediapipe.tasks.python.vision import FaceDetector, FaceDetectorOptions
 from mediapipe.tasks.python.core.base_options import BaseOptions
 
-from effect_base import Effect
+from engine.effects.base import Effect
 
 # Path to model relative to project root / effects directory
 HERE = os.path.dirname(os.path.abspath(__file__))

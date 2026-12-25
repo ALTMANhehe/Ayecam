@@ -17,7 +17,7 @@ import time
 import cv2
 import numpy as np
 
-from effect_base import Effect
+from engine.effects.base import Effect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_IMAGE_PATH = os.path.join(HERE, "assets", "substitution_log.png")

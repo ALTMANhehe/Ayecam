@@ -10,7 +10,7 @@ for name in ['hand_landmarker.task', 'selfie_segmenter.tflite', 'face_detector.t
     p = root / name
     if p.exists():
         datas.append((str(p), '.'))
-for folder in ['effects', 'icons', 'Pics', 'sounds']:
+for folder in ['engine/effects', 'icons', 'Pics', 'sounds', 'config']:
     p = root / folder
     if p.exists():
         datas.append((str(p), folder))
@@ -18,24 +18,22 @@ for folder in ['effects', 'icons', 'Pics', 'sounds']:
 # mediapipe ships native binaries / data that PyInstaller may miss
 binaries = []
 hiddenimports = [
-    'app_config',
-    'gestures',
-    'effects_loader',
-    'api_server',
-    'ui_themes',
-    'platform_layer',
-    'effect_base',
-    'effects',
-    'effects.effect_base',
-    'effects.text_overlay',
-    'effects.transform_png',
-    'effects.disappear',
-    'effects.glitch_effect',
-    'effects.face_pixelate',
-    'effects.face_overlay',
-    'effects.full_overlay',
-    'effects.goku_teleport',
-    'effects.ascii_effect',
+    'app.config',
+    'engine.gestures',
+    'engine.loader',
+    'ui.api_server',
+    'ui.themes',
+    'pipeline.platform',
+    'engine.effects.base',
+    'engine.effects.text_overlay',
+    'engine.effects.transform_png',
+    'engine.effects.disappear',
+    'engine.effects.glitch_effect',
+    'engine.effects.face_pixelate',
+    'engine.effects.face_overlay',
+    'engine.effects.full_overlay',
+    'engine.effects.goku_teleport',
+    'engine.effects.ascii_effect',
     'winsound',
 ]
 try:
@@ -53,7 +51,7 @@ except Exception:
         pass
 
 a = Analysis(
-    ['app_qt.py'],
+    ['../app/main.py'],
     pathex=[str(root)],
     binaries=binaries,
     datas=datas,

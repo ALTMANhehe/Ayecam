@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from effect_base import Effect
+from engine.effects.base import Effect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

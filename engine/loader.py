@@ -7,7 +7,7 @@ import os
 import sys
 from typing import Dict, List
 
-from app_config import EFFECTS_DIR
+from app.config import EFFECTS_DIR
 
 
 class EffectLoader:
@@ -25,14 +25,14 @@ class EffectLoader:
 
         Returns the sorted list of loaded effect names.
         """
-        from effect_base import Effect
+        from engine.effects.base import Effect
 
         self.classes.clear()
         self.instances.clear()
         if not os.path.isdir(self.effects_dir):
             return []
         for fname in sorted(os.listdir(self.effects_dir)):
-            if not fname.endswith(".py") or fname in ("__init__.py", "effect_base.py"):
+            if not fname.endswith(".py") or fname in ("__init__.py", "base.py", "effect_base.py"):
                 continue
             stem = fname[:-3]
             try:

@@ -72,7 +72,7 @@ Produces `dist\Ayecam\Ayecam.exe` (portable folder). You can also use the **Buil
 sudo modprobe v4l2loopback video_nr=10 card_label="Ayecam" exclusive_caps=1
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python3 app_qt.py
+python3 app/main.py
 ```
 
 See `SETUP.md` for details.
