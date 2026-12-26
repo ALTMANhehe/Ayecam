@@ -1271,7 +1271,7 @@ class HandlersMixin:
         if size.width() <= 0 or size.height() <= 0:
             return
         if getattr(self, "_splash_pixmap", None) is None:
-            splash_path = os.path.join(HERE, "Pics", "carp_splash.png")
+            splash_path = os.path.join(HERE, "Pics", "Preview.png")
             self._splash_pixmap = QPixmap(splash_path) if os.path.exists(splash_path) else QPixmap()
         splash = self._splash_pixmap
         opacity = getattr(self, "_splash_opacity", 1.0)
