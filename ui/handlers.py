@@ -1121,7 +1121,7 @@ class HandlersMixin:
         _stop_all_sounds()
         if self._running:
             self._log("Panic stop: stopping camera and sounds.")
-            self._stop()
+            self._stop(immediate=True)
         else:
             self._log("Stopped all sounds.")
 
@@ -1145,7 +1145,9 @@ class HandlersMixin:
         else:
             self._log("Could not save screenshot (idk why).")
 
-    def _stop(self):
+    def _finish_stop(self):
+        """Actually shut down the capture worker and clear the frozen frame."""
+        self._stop_pending = False
         self.state["stop_event"].set()
         self._running = False
         st = self.state
@@ -1155,6 +1157,19 @@ class HandlersMixin:
         self._last_shown_counter = st["frame_counter"]
         self._frame_pixmap = None
         self._show_preview_placeholder()
+
+    def _stop(self, immediate: bool = False):
+        """Fade the splash in over the live feed first, then stop the camera."""
+        if not self._running:
+            return
+        if immediate:
+            self._finish_stop()
+            return
+        if getattr(self, "_stop_pending", False):
+            return
+        self._stop_pending = True
+        self.stop_btn.setEnabled(False)
+        self._show_preview_placeholder()  # 2s fade-in; _finish_stop runs when it completes
 
     def _refresh_cameras(self):
         if self._running:
@@ -1203,6 +1218,7 @@ class HandlersMixin:
             self.worker_thread = None
         self.worker = None
         self._running = False
+        self._stop_pending = False
         st = self.state
         with st["frame_lock"]:
             st["latest_preview"] = None
@@ -1332,12 +1348,17 @@ class HandlersMixin:
                 pix = pix.scaled(label_size, Qt.AspectRatioMode.KeepAspectRatio,
                                  Qt.TransformationMode.SmoothTransformation)
             self._frame_pixmap = pix
-            # Dissolve the splash into the live frame once video is actually flowing.
-            if getattr(self, "_splash_target", 1.0) > 0.0:
+            # Dissolve the splash into the live frame once video is actually flowing,
+            # unless we're in the middle of fading it back in before stopping.
+            if (not getattr(self, "_stop_pending", False)
+                    and getattr(self, "_splash_target", 1.0) > 0.0):
                 self._set_splash_target(0.0)
         animating = self._tick_splash_opacity()
         if _widget_alive(preview) and (resized or animating or frame_changed):
             self._composite_preview()
+        if (getattr(self, "_stop_pending", False)
+                and self._splash_opacity >= getattr(self, "_splash_target", 1.0) - 1e-6):
+            self._finish_stop()
 
         bg_status = getattr(self, "bg_status_label", None)
         if _widget_alive(bg_status):
