@@ -1250,7 +1250,8 @@ class HandlersMixin:
         dur = max(0.01, float(getattr(self, "_splash_duration", 0.45)))
         t = min(1.0, (time.monotonic() - getattr(self, "_splash_anim_start", 0.0)) / dur)
         eased = t * t * (3.0 - 2.0 * t)  # smoothstep
-        self._splash_opacity = getattr(self, "_splash_anim_from", opacity) + (target - opacity) * eased
+        anim_from = getattr(self, "_splash_anim_from", opacity)
+        self._splash_opacity = anim_from + (target - anim_from) * eased
         if t >= 1.0:
             self._splash_opacity = target
         return True
