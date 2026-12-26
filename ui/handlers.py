@@ -1147,6 +1147,13 @@ class HandlersMixin:
 
     def _stop(self):
         self.state["stop_event"].set()
+        self._running = False
+        st = self.state
+        with st["frame_lock"]:
+            st["latest_preview"] = None
+            st["latest_output"] = None
+        self._last_shown_counter = st["frame_counter"]
+        self._show_preview_placeholder()
 
     def _refresh_cameras(self):
         if self._running:
@@ -1195,6 +1202,11 @@ class HandlersMixin:
             self.worker_thread = None
         self.worker = None
         self._running = False
+        st = self.state
+        with st["frame_lock"]:
+            st["latest_preview"] = None
+            st["latest_output"] = None
+        self._last_shown_counter = st["frame_counter"]
         for attr, enabled in (("start_btn", True), ("stop_btn", False),
                               ("cam_combo", True), ("refresh_cam_btn", True)):
             widget = getattr(self, attr, None)
@@ -1242,7 +1254,7 @@ class HandlersMixin:
             frame = st["latest_preview"]
             counter = st["frame_counter"]
             frame_copy = None if frame is None else frame.copy()
-        if (frame_copy is not None and counter != self._last_shown_counter
+        if (self._running and frame_copy is not None and counter != self._last_shown_counter
                 and _widget_alive(preview)):
             self._last_shown_counter = counter
             self._showing_placeholder = False

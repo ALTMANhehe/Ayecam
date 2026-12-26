@@ -180,6 +180,9 @@ class CarpWorker(QObject):
                 except Exception:
                     pass
             st["models_ready"] = False
+            with st["frame_lock"]:
+                st["latest_preview"] = None
+                st["latest_output"] = None
             self._log("Stopped.")
             self.finished_signal.emit()
 
