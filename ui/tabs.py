@@ -2248,7 +2248,7 @@ class TabsMixin:
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(6)
-        self.preview_label = QLabel("Preview")
+        self.preview_label = QLabel()
         self.preview_label.setMinimumSize(320, 240)
         self.preview_label.setSizePolicy(free, free)
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)

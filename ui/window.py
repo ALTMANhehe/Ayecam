@@ -380,8 +380,12 @@ class CarpQt(TabsMixin, HandlersMixin, QMainWindow):
         self._drag_png_start_offset = (0.0, 0.0)
         self._drag_png_anchor_point = None
         self._last_frame_size = (0, 0)  # (w, h) of the frame last shown
+        self._showing_placeholder = True
+        self._placeholder_size = (0, 0)
+        self._splash_pixmap = None
 
         self._build_ui()
+        QTimer.singleShot(0, self._show_preview_placeholder)
         self._restore_window_geometry()
         self._setup_shortcuts()
         self.log_signal.connect(self._append_log_ui)

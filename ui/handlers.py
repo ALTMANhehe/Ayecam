@@ -1201,20 +1201,51 @@ class HandlersMixin:
             if _widget_alive(widget):
                 widget.setEnabled(enabled)
         self._sync_run_switch()
+        self._show_preview_placeholder()
+
+    # ------------------------------------------------------------------ preview splash
+
+    def _show_preview_placeholder(self):
+        """Show the CARP splash art until (or after) live camera frames arrive."""
+        preview = getattr(self, "preview_label", None)
+        if not _widget_alive(preview):
+            return
+        if getattr(self, "_splash_pixmap", None) is None:
+            splash_path = os.path.join(HERE, "Pics", "carp_splash.png")
+            self._splash_pixmap = QPixmap(splash_path) if os.path.exists(splash_path) else QPixmap()
+        pix = self._splash_pixmap
+        if pix.isNull():
+            preview.setText("")
+            self._showing_placeholder = True
+            return
+        size = preview.size()
+        if size.width() > 0 and size.height() > 0:
+            scaled = pix.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation)
+            self._placeholder_size = (size.width(), size.height())
+        else:
+            scaled = pix
+        preview.setPixmap(scaled)
+        self._showing_placeholder = True
 
     # ------------------------------------------------------------------ UI poll (33 ms)
 
     def _poll_ui(self):
         _prune_sound_procs()
+        preview = getattr(self, "preview_label", None)
+        if getattr(self, "_showing_placeholder", False) and _widget_alive(preview):
+            size = preview.size()
+            if size.width() > 0 and size.height() > 0 and (size.width(), size.height()) != getattr(self, "_placeholder_size", (0, 0)):
+                self._show_preview_placeholder()
         st = self.state
         with st["frame_lock"]:
             frame = st["latest_preview"]
             counter = st["frame_counter"]
             frame_copy = None if frame is None else frame.copy()
-        preview = getattr(self, "preview_label", None)
         if (frame_copy is not None and counter != self._last_shown_counter
                 and _widget_alive(preview)):
             self._last_shown_counter = counter
+            self._showing_placeholder = False
             if getattr(self, "_preview_mirrored", False):
                 frame_copy = cv2.flip(frame_copy, 1)
             rgb = cv2.cvtColor(frame_copy, cv2.COLOR_BGR2RGB)
