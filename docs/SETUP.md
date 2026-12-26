@@ -79,23 +79,53 @@ Notes:
 
 ## Linux setup (v4l2loopback)
 
-### 1. Load the v4l2loopback kernel module
+### 1. Install and load the v4l2loopback kernel module
+
+The virtual camera is **not** created by CARP itself — Linux needs the
+`v4l2loopback` kernel module. Without it you get
+`WARNING: virtual camera unavailable (Device /dev/video10 does not exist.)`
+and preview-only mode.
+
+**Fedora** (module is in RPM Fusion):
 
 ```bash
+sudo dnf install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install akmod-v4l2loopback
+sudo akmods --force          # builds the module for your kernel
+sudo modprobe v4l2loopback video_nr=10 card_label="CARP" exclusive_caps=1
+```
+
+If `modprobe` fails with `Required key not available`, Secure Boot is blocking
+the unsigned module — enroll the akmods MOK key or disable Secure Boot, then
+reboot and retry `modprobe`.
+
+**Ubuntu / Debian / Arch:**
+
+```bash
+sudo apt install v4l2loopback-dkms v4l2loopback-utils   # Ubuntu/Debian
+# or: sudo pacman -S v4l2loopback-dkms                   # Arch
 sudo modprobe v4l2loopback video_nr=10 card_label="CARP" exclusive_caps=1
 ```
 
 This creates `/dev/video10` (or the device number you choose). Verify it:
 
 ```bash
-v4l2-ctl --list-devices   # or: ls /dev/video*
+ls -l /dev/video10
+v4l2-ctl --list-devices   # or: v4l2-ctl -d /dev/video10 --info
 ```
 
-To load it on boot, create `/etc/modules-load.d/v4l2loopback.conf`:
+To load it on boot with the same options:
 
-```text
-v4l2loopback
+```bash
+echo 'options v4l2loopback video_nr=10 card_label="CARP" exclusive_caps=1' | sudo tee /etc/modprobe.d/v4l2loopback.conf
+echo v4l2loopback | sudo tee /etc/modules-load.d/v4l2loopback.conf
 ```
+
+If Discord/Vesktop still hides the camera, run `sudo bash install/install-vcam-rule.sh`
+(sets the udev capture tag for `/dev/video10`), then restart Discord.
+
+CARP also re-checks for the loopback device every couple of seconds, so you can
+run `modprobe` while CARP is already running without restarting it.
 
 ### 2. Python environment
 

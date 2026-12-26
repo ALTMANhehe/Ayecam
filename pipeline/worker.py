@@ -53,6 +53,30 @@ class CarpWorker(QObject):
         print(message, flush=True)
         self.log_signal.emit(message)
 
+    def _try_open_vcam(self, st, width: int, height: int, fps: float):
+        """Open pyvirtualcam if the loopback device exists; return None otherwise."""
+        try:
+            cam = pyvirtualcam.Camera(
+                width=width, height=height, fps=fps,
+                device=st["vcam_device"],
+                fmt=pyvirtualcam.PixelFormat.RGB,
+            )
+            return cam
+        except Exception:
+            return None
+
+    @staticmethod
+    def _vcam_hint() -> str:
+        if platform_layer.IS_WINDOWS:
+            return (" Install OBS Studio and start OBS Virtual Camera, then restart CARP. "
+                    "In Discord choose 'OBS Virtual Camera' as the camera.")
+        if platform_layer.IS_LINUX:
+            return (" Linux needs the v4l2loopback kernel module: "
+                    "sudo modprobe v4l2loopback video_nr=10 card_label=\"CARP\" exclusive_caps=1 "
+                    "(on Fedora: sudo dnf install akmod-v4l2loopback from RPM Fusion first). "
+                    "See docs/SETUP.md. CARP will pick it up automatically once loaded.")
+        return ""
+
     def run(self):
         st = self.state
         stop_event = st["stop_event"]
@@ -107,29 +131,18 @@ class CarpWorker(QObject):
                 self._log("Tip: check that the .task/.tflite model files exist and are not corrupted.")
 
             # Try to open the virtual camera at the configured resolution.
-            # If that fails (e.g., the physical camera provides a different size),
-            # we will retry later with the actual frame dimensions.
-            has_vcam = False
-            cam = None
-            try:
-                cam = pyvirtualcam.Camera(
-                    width=st["width"], height=st["height"], fps=st["fps"],
-                    device=st["vcam_device"],
-                    fmt=pyvirtualcam.PixelFormat.RGB,
-                )
+            # If that fails (e.g., the physical camera provides a different size,
+            # or v4l2loopback isn't loaded yet), we will retry with the actual
+            # frame dimensions.
+            cam = self._try_open_vcam(st, st["width"], st["height"], st["fps"])
+            if cam is not None:
                 self._log(f"Virtual camera on {st['vcam_device']} "
                           f"({st['width']}x{st['height']}@{st['fps']:.0f}fps)")
-                has_vcam = True
-            except Exception as exc:
-                hint = ""
-                try:
-                    if platform_layer.IS_WINDOWS:
-                        hint = (" Install OBS Studio and start OBS Virtual Camera, then restart CARP. "
-                                "In Discord choose 'OBS Virtual Camera' as the camera.")
-                except Exception:
-                    pass
-                self._log(f"WARNING: virtual camera unavailable ({exc}) — running preview only.{hint}")
-                has_vcam = False
+            else:
+                exc = "Device does not exist" if platform_layer.IS_LINUX else "unavailable"
+                self._log(f"WARNING: virtual camera unavailable ({exc}) — running preview only."
+                          f"{self._vcam_hint()}")
+            last_vcam_retry = time.monotonic()
 
             self.last_frame_time = time.monotonic()
             while not stop_event.is_set():
@@ -139,8 +152,24 @@ class CarpWorker(QObject):
                     time.sleep(0.01)
                     continue
                 frame = cv2.flip(frame, 1)  # selfie view
-                st["vcam"] = cam if has_vcam else None
+
+                # Auto-pick-up the virtual camera if v4l2loopback is loaded
+                # (or OBS Virtual Camera is started) after CARP started.
+                if cam is None and t0 - last_vcam_retry >= 2.0:
+                    last_vcam_retry = t0
+                    if platform_layer.IS_LINUX and st["vcam_device"] == platform_layer.DEFAULT_VCAM_DEVICE_LINUX:
+                        found = platform_layer.find_vcam_device()
+                        if found != st["vcam_device"]:
+                            st["vcam_device"] = found
+                    cam = self._try_open_vcam(st, frame.shape[1], frame.shape[0], st["fps"])
+                    if cam is not None:
+                        self._log(f"Virtual camera on {st['vcam_device']} "
+                                  f"({frame.shape[1]}x{frame.shape[0]}@{st['fps']:.0f}fps)")
+
+                st["vcam"] = cam
                 self._process_frame(frame, t0)
+                if st.get("vcam") is None:
+                    cam = None  # send error disabled it; allow retry
         except Exception as exc:  # pragma: no cover - device errors etc.
             self._log(f"ERROR: {exc}")
         finally:
