@@ -180,8 +180,7 @@ class FacePixelateEffect(Effect):
         out = frame.copy()
         H, W = out.shape[:2]
 
-        # --- Detect faces on the clean raw frame, not the overlaid one ---
-        # face_pixelate needs ``raw_frame`` to find real user faces.
+        # Detect faces on the clean raw frame, not the overlaid one.
         if raw_frame is not None:
             detect_frame = raw_frame.copy()
         else:
@@ -189,7 +188,7 @@ class FacePixelateEffect(Effect):
 
         detected_faces = []
 
-        # 1. MediaPipe Face Detector
+        # MediaPipe Face Detector
         if self.detector is not None:
             try:
                 rgb = cv2.cvtColor(detect_frame, cv2.COLOR_BGR2RGB)
@@ -206,54 +205,26 @@ class FacePixelateEffect(Effect):
             except Exception as err:
                 print(f"[face_pixelate] MediaPipe FaceDetector error: {err}")
 
-        # 2. OpenCV Haar Cascade Fallback
+        # OpenCV Haar Cascade fallback
         if self.cascade is not None and not self.cascade.empty():
             try:
                 gray = cv2.cvtColor(detect_frame, cv2.COLOR_BGR2GRAY)
                 faces = self.cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
                 for (x, y, w, h) in faces:
-                    # Check if this face is already captured above (avoid dupes)
                     if not any(abs(x - dx) < w + 20 and abs(y - dy) < h + 20
                                for (dx, dy, dw, dh) in detected_faces):
                         detected_faces.append((x, y, w, h))
             except Exception:
                 pass
 
-        # Sticky tracking: keep pixelating the last known box briefly when
-        # detection drops (dark/hard-to-see frames), instead of flickering.
-        # But when there are zero detections at all, clear tracks immediately
-        # so the whole-frame pixelation kicks in right away — no gap where
-        # raw face shows between losing detection and blurring the camera.
-        if not detected_faces:
-            self._tracks.clear()
-        else:
-            self._match_tracks(detected_faces, dt)
-        boxes = []
-        for tr in self._tracks.values():
-            if not tr.get("confirmed", False):
-                # Tentative tracks (seen only once) never censor.
-                continue
-            if person_mask is not None and int(np.count_nonzero(person_mask)) > 0:
-                # Skip boxes whose center is clearly off the segmented person body.
-                # Allow a soft margin so partial/edge faces aren't dropped.
-                cx = tr["box"][0] + tr["box"][2] / 2.0
-                cy = tr["box"][1] + tr["box"][3] / 2.0
-                ci, cj = int(round(cx)), int(round(cy))
-                alpha = person_mask[cj, ci] if 0 <= cj < person_mask.shape[0] and 0 <= ci < person_mask.shape[1] else 0
-                if alpha < 16:  # Softened gate: < ~6% mask confidence still counts as "on person"
-                    continue
-            boxes.append((int(round(tr["box"][0])), int(round(tr["box"][1])),
-                          int(round(tr["box"][2])), int(round(tr["box"][3]))))
-
-        # Pixelate every tracked face region with the original 30% padding —
-        # face-sized area only, never the whole body.
-        if not boxes:
-            # No confirmed face boxes – fallback to pixelate the entire frame for privacy.
-            pixelate_roi(out, 0, 0, W, H, cell_size=self.cell_size)
-        else:
-            for (x, y, w, h) in boxes:
+        # Pixelate every detected face box with 30% padding (face only, never body).
+        if detected_faces:
+            for (x, y, w, h) in detected_faces:
                 pad_x = int(w * 0.3)
                 pad_y = int(h * 0.3)
                 pixelate_roi(out, x - pad_x, y - pad_y, w + 2 * pad_x, h + 2 * pad_y, cell_size=self.cell_size)
+        else:
+            # No face seen this frame → pixelate entire frame immediately. No gap.
+            pixelate_roi(out, 0, 0, W, H, cell_size=self.cell_size)
 
         return out
