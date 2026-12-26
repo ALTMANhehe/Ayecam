@@ -383,6 +383,13 @@ class CarpQt(TabsMixin, HandlersMixin, QMainWindow):
         self._showing_placeholder = True
         self._placeholder_size = (0, 0)
         self._splash_pixmap = None
+        self._splash_scaled = None
+        self._frame_pixmap = None
+        self._splash_opacity = 1.0
+        self._splash_target = 1.0
+        self._splash_anim_from = 1.0
+        self._splash_anim_start = 0.0
+        self._splash_duration = 0.45
 
         self._build_ui()
         QTimer.singleShot(0, self._show_preview_placeholder)

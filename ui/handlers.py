@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QColorDialog, QMessageBox, QHeaderView,
     QSizePolicy, QApplication, QToolTip,
 )
-from PyQt6.QtGui import QColor, QDesktopServices, QPixmap, QImage, QIcon
+from PyQt6.QtGui import QColor, QDesktopServices, QPixmap, QImage, QIcon, QPainter
 from PyQt6.QtCore import Qt, QUrl, QTimer, QThread, QEvent, QPoint, QPointF
 
 from pipeline import platform as platform_layer
@@ -1153,6 +1153,7 @@ class HandlersMixin:
             st["latest_preview"] = None
             st["latest_output"] = None
         self._last_shown_counter = st["frame_counter"]
+        self._frame_pixmap = None
         self._show_preview_placeholder()
 
     def _refresh_cameras(self):
@@ -1207,6 +1208,7 @@ class HandlersMixin:
             st["latest_preview"] = None
             st["latest_output"] = None
         self._last_shown_counter = st["frame_counter"]
+        self._frame_pixmap = None
         for attr, enabled in (("start_btn", True), ("stop_btn", False),
                               ("cam_combo", True), ("refresh_cam_btn", True)):
             widget = getattr(self, attr, None)
@@ -1215,47 +1217,107 @@ class HandlersMixin:
         self._sync_run_switch()
         self._show_preview_placeholder()
 
-    # ------------------------------------------------------------------ preview splash
+    # ------------------------------------------------------------------ preview splash / fade
 
-    def _show_preview_placeholder(self):
-        """Show the CARP splash art until (or after) live camera frames arrive."""
+    def _set_splash_target(self, target: float):
+        if abs(target - getattr(self, "_splash_target", 1.0)) < 1e-6:
+            return
+        self._splash_anim_from = getattr(self, "_splash_opacity", 1.0)
+        self._splash_target = float(target)
+        self._splash_anim_start = time.monotonic()
+
+    def _tick_splash_opacity(self) -> bool:
+        opacity = getattr(self, "_splash_opacity", 1.0)
+        target = getattr(self, "_splash_target", 1.0)
+        if abs(opacity - target) < 1e-6:
+            return False
+        dur = max(0.01, float(getattr(self, "_splash_duration", 0.45)))
+        t = min(1.0, (time.monotonic() - getattr(self, "_splash_anim_start", 0.0)) / dur)
+        eased = t * t * (3.0 - 2.0 * t)  # smoothstep
+        self._splash_opacity = getattr(self, "_splash_anim_from", opacity) + (target - opacity) * eased
+        if t >= 1.0:
+            self._splash_opacity = target
+        return True
+
+    def _composite_preview(self):
+        """Draw live frame + CARP splash blended by _splash_opacity."""
         preview = getattr(self, "preview_label", None)
         if not _widget_alive(preview):
+            return
+        size = preview.size()
+        if size.width() <= 0 or size.height() <= 0:
             return
         if getattr(self, "_splash_pixmap", None) is None:
             splash_path = os.path.join(HERE, "Pics", "carp_splash.png")
             self._splash_pixmap = QPixmap(splash_path) if os.path.exists(splash_path) else QPixmap()
-        pix = self._splash_pixmap
-        if pix.isNull():
-            preview.setText("")
-            self._showing_placeholder = True
+        splash = self._splash_pixmap
+        opacity = getattr(self, "_splash_opacity", 1.0)
+        frame = getattr(self, "_frame_pixmap", None)
+
+        cur_size = (size.width(), size.height())
+        if (getattr(self, "_splash_scaled", None) is None
+                or getattr(self, "_placeholder_size", (0, 0)) != cur_size):
+            self._placeholder_size = cur_size
+            self._splash_scaled = (splash.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
+                                                 Qt.TransformationMode.SmoothTransformation)
+                                   if not splash.isNull() else QPixmap())
+        splash_scaled = self._splash_scaled
+
+        if opacity >= 1.0:
+            if not splash_scaled.isNull():
+                preview.setPixmap(splash_scaled)
+            else:
+                preview.setText("")
             return
-        size = preview.size()
-        if size.width() > 0 and size.height() > 0:
-            scaled = pix.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
-                                Qt.TransformationMode.SmoothTransformation)
-            self._placeholder_size = (size.width(), size.height())
-        else:
-            scaled = pix
-        preview.setPixmap(scaled)
+        has_frame = frame is not None and not frame.isNull()
+        if opacity <= 0.0 and not has_frame:
+            out = QPixmap(size)
+            out.fill(QColor("#0A090A"))
+            preview.setPixmap(out)
+            return
+        if opacity <= 0.0:
+            preview.setPixmap(frame)
+            return
+
+        out = QPixmap(size)
+        out.fill(QColor("#0A090A"))
+        painter = QPainter(out)
+        if has_frame:
+            painter.drawPixmap(0, 0, frame)
+        painter.setOpacity(opacity)
+        painter.fillRect(out.rect(), QColor("#0A090A"))
+        if not splash_scaled.isNull():
+            px = (size.width() - splash_scaled.width()) // 2
+            py = (size.height() - splash_scaled.height()) // 2
+            painter.drawPixmap(px, py, splash_scaled)
+        painter.end()
+        preview.setPixmap(out)
+
+    def _show_preview_placeholder(self):
+        """Fade the CARP splash art back in (used at startup and on stop)."""
+        self._set_splash_target(1.0)
         self._showing_placeholder = True
+        self._composite_preview()
 
     # ------------------------------------------------------------------ UI poll (33 ms)
 
     def _poll_ui(self):
         _prune_sound_procs()
         preview = getattr(self, "preview_label", None)
-        if getattr(self, "_showing_placeholder", False) and _widget_alive(preview):
-            size = preview.size()
-            if size.width() > 0 and size.height() > 0 and (size.width(), size.height()) != getattr(self, "_placeholder_size", (0, 0)):
-                self._show_preview_placeholder()
         st = self.state
         with st["frame_lock"]:
             frame = st["latest_preview"]
             counter = st["frame_counter"]
             frame_copy = None if frame is None else frame.copy()
+        resized = False
+        if _widget_alive(preview):
+            size = preview.size()
+            if size.width() > 0 and size.height() > 0 and (size.width(), size.height()) != getattr(self, "_placeholder_size", (0, 0)):
+                resized = True
+        frame_changed = False
         if (self._running and frame_copy is not None and counter != self._last_shown_counter
                 and _widget_alive(preview)):
+            frame_changed = True
             self._last_shown_counter = counter
             self._showing_placeholder = False
             if getattr(self, "_preview_mirrored", False):
@@ -1269,7 +1331,13 @@ class HandlersMixin:
             if label_size.width() > 0 and label_size.height() > 0:
                 pix = pix.scaled(label_size, Qt.AspectRatioMode.KeepAspectRatio,
                                  Qt.TransformationMode.SmoothTransformation)
-            preview.setPixmap(pix)
+            self._frame_pixmap = pix
+            # Dissolve the splash into the live frame once video is actually flowing.
+            if getattr(self, "_splash_target", 1.0) > 0.0:
+                self._set_splash_target(0.0)
+        animating = self._tick_splash_opacity()
+        if _widget_alive(preview) and (resized or animating or frame_changed):
+            self._composite_preview()
 
         bg_status = getattr(self, "bg_status_label", None)
         if _widget_alive(bg_status):
