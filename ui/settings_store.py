@@ -1,36 +1,32 @@
-"""Settings file paths and loading."""
+"""Settings/persistence helpers.
 
-import os
+Ownership (split plan): Person B (UI/settings).
+This module currently holds shared constants/helpers; app_qt.py still owns
+_load_settings/_save_settings until the full UI split lands.
+"""
+
+from __future__ import annotations
+
 import json
+import os
+import threading
 
 import cv2
 import numpy as np
 
 from pipeline import platform as platform_layer
-from app.config import (
-    HERE, WRITABLE_DIR as _CFG_WRITABLE_DIR,
-)
+from app.config import HERE, WRITABLE_DIR, CONFIG_DIR
 
-
-
-
-WRITABLE_DIR = _CFG_WRITABLE_DIR
-# use config/sounds.json when the project has it, like gestures.json
-_SOUNDS_IN_CONFIG = os.path.join(WRITABLE_DIR, "config", "sounds.json")
-SOUNDS_FILE = (_SOUNDS_IN_CONFIG if os.path.exists(_SOUNDS_IN_CONFIG)
-               else os.path.join(WRITABLE_DIR, "sounds.json"))
+_sounds_default = os.path.join(CONFIG_DIR, "sounds.json")
+_sounds_legacy = os.path.join(WRITABLE_DIR, "sounds.json")
+SOUNDS_FILE = _sounds_default if os.path.exists(_sounds_default) else _sounds_legacy
 SETTINGS_FILE = os.path.join(WRITABLE_DIR, "settings.json")
 PRESETS_FILE = os.path.join(WRITABLE_DIR, "presets.json")
 API_PORT = 8765
 ALERT_SOUND = os.path.join(HERE, "sounds", "alert-6-by-vj.mp3")
 
 
-def _find_vcam_device() -> str:
-    """Platform default virtual-camera device (see ``platform_layer``)."""
-    return platform_layer.find_vcam_device()
-
-
-def _load_settings() -> dict:
+def load_settings(vcam_default: str = "") -> dict:
     defaults = {
         "theme": "Graphite",
         "custom_theme": {
@@ -44,12 +40,12 @@ def _load_settings() -> dict:
         "height": 480,
         "fps": 30,
         "camera_index": 0,
-        "vcam_device": _find_vcam_device(),
+        "vcam_device": vcam_default,
         "selector_mode": "preview",          # "preview" | "greenscreen"
         "chroma_similarity": 0.35,           # 0..1
         "gestures_enabled": True,            # enable/disable hand gesture effects
         "air_draw_enabled": False,           # pinch-to-draw overlay
-        "air_draw_mode": "draw",            # draw | erase
+        "air_draw_mode": "draw",            # draw | erase | auto
         "air_draw_color": (255, 255, 255),   # stroke color (R,G,B)
         "air_draw_thickness": 4,             # stroke/eraser thickness (px)
         "chroma_key_rgb": [0, 255, 0],
@@ -61,7 +57,6 @@ def _load_settings() -> dict:
         "transform_offset_x": 0,             # legacy single-PNG offset
         "transform_offset_y": 0,             # legacy single-PNG offset
         "add_pngs": [],                      # [{path,size_pct,anchor_mode,offset_x,offset_y}]
-        "gesture_view": "list",               # list | grid
         "extensions": [],                    # scripts added from the Extensions tab
         "uploads": [],                       # every image the user has uploaded
         "window_geometry": None,             # saved main-window size/position
@@ -135,7 +130,65 @@ def _load_settings() -> dict:
                 "offset_y": oy,
             })
     defaults["add_pngs"] = norm_pngs
+
+    if "air_draw_enabled" in defaults:
+        defaults["air_draw_enabled"] = bool(defaults["air_draw_enabled"])
+    raw = defaults.get("air_draw_mode", "draw")
+    if raw not in ("draw", "erase", "auto"):
+        raw = "draw"
+    defaults["air_draw_mode"] = raw
+    raw = defaults.get("air_draw_color", (255, 255, 255))
+    if isinstance(raw, (list, tuple)) and len(raw) == 3:
+        try:
+            defaults["air_draw_color"] = tuple(max(0, min(255, int(v))) for v in raw)
+        except (TypeError, ValueError):
+            defaults["air_draw_color"] = (255, 255, 255)
+    else:
+        defaults["air_draw_color"] = (255, 255, 255)
+    try:
+        defaults["air_draw_thickness"] = max(1, min(60, int(defaults.get("air_draw_thickness", 4))))
+    except (TypeError, ValueError):
+        defaults["air_draw_thickness"] = 4
     return defaults
+
+
+
+def save_settings(settings: dict, path: str = SETTINGS_FILE) -> None:
+    import json
+
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=2)
+
+
+_sound_procs: list = []
+_sound_lock = threading.Lock()
+
+
+def _prune_sound_procs():
+    with _sound_lock:
+        _sound_procs[:] = [p for p in _sound_procs if p.poll() is None]
+
+
+def _play_sound_file(path: str) -> bool:
+    """Play *path* in a fresh player process."""
+
+    def _register(proc):
+        with _sound_lock:
+            _sound_procs.append(proc)
+        _prune_sound_procs()
+
+    return platform_layer.play_sound_file(path, _register)
+
+
+def _stop_all_sounds():
+    with _sound_lock:
+        procs = list(_sound_procs)
+        _sound_procs.clear()
+    for proc in procs:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
 
 
 def _chromakey(frame_bgr: np.ndarray, key_rgb, similarity: float) -> np.ndarray:
