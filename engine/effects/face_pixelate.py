@@ -234,7 +234,7 @@ class FacePixelateEffect(Effect):
                 cy = tr["box"][1] + tr["box"][3] / 2.0
                 ci, cj = int(round(cx)), int(round(cy))
                 alpha = person_mask[cj, ci] if 0 <= cj < person_mask.shape[0] and 0 <= ci < person_mask.shape[1] else 0
-                if alpha < 32:  # < ~12% mask confidence at center → likely background
+                if alpha < 16:  # Softened gate: < ~6% mask confidence still counts as "on person"
                     continue
             boxes.append((int(round(tr["box"][0])), int(round(tr["box"][1])),
                           int(round(tr["box"][2])), int(round(tr["box"][3]))))
