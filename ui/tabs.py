@@ -1162,21 +1162,21 @@ class TabsMixin:
                 mb.setChecked(mode == current)
                 mb.clicked.connect(
                     lambda _c=False, gg=g, m=mode: self._set_binding(gg, mode=m))
-            table.setCellWidget(row, 3, switch)
+            table.setCellWidget(row, 1, switch)
             table.verticalHeader().setDefaultSectionSize(34)
 
             effect_cb = QComboBox()
             effect_cb.addItems(effect_values)
-            effect_cb.setCurrentText(binding.get("efffect", "(None)"))
+            effect_cb.setCurrentText(binding.get("effect", "(None)"))
             effect_cb.setToolTip(f"Effect for {g}")
             effect_cb.currentTextChanged.connect(
                 lambda txt, gg=g: self._set_binding(gg, effect=txt))
-            table.setCellWidget(row, 1, effect_cb)
+            table.setCellWidget(row, 2, effect_cb)
 
             status_item = QTableWidgetItem("○")
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             status_item.setForeground(QColor("#999999"))
-            table.setItem(row, 2, status_item)
+            table.setItem(row, 3, status_item)
             self._gesture_status_items[g] = status_item
 
     def _set_binding(self, gesture, effect=None, mode=None):
