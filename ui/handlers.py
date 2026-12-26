@@ -1300,7 +1300,9 @@ class HandlersMixin:
         out.fill(QColor("#0A090A"))
         painter = QPainter(out)
         if has_frame:
-            painter.drawPixmap(0, 0, frame)
+            fx = (size.width() - frame.width()) // 2
+            fy = (size.height() - frame.height()) // 2
+            painter.drawPixmap(fx, fy, frame)
         painter.setOpacity(opacity)
         painter.fillRect(out.rect(), QColor("#0A090A"))
         if not splash_scaled.isNull():
