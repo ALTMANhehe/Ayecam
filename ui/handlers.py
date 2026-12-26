@@ -1280,28 +1280,37 @@ class HandlersMixin:
                                    if not splash.isNull() else QPixmap())
         splash_scaled = self._splash_scaled
 
-        # Clean crossfade logic:
-        # Result = Splash * opacity + Frame * (1.0 - opacity)
+        has_frame = frame is not None and not frame.isNull()
+        if opacity >= 1.0:
+            if not splash_scaled.isNull():
+                preview.setPixmap(splash_scaled)
+            else:
+                preview.setText("")
+            return
+        if opacity <= 0.0:
+            if has_frame:
+                preview.setPixmap(frame)
+            else:
+                out = QPixmap(size)
+                out.fill(QColor("#0A090A"))
+                preview.setPixmap(out)
+            return
+
+        # True crossfade: result = splash * opacity + frame * (1 - opacity).
         out = QPixmap(size)
         out.fill(QColor("#0A090A"))
         painter = QPainter(out)
-
-        # 1. Draw the splash background layer (always at 100% or based on opacity?)
-        # If we draw the splash first, then the frame over it, we get a clean dissolve.
         if not splash_scaled.isNull():
+            painter.setOpacity(opacity)
             px = (size.width() - splash_scaled.width()) // 2
             py = (size.height() - splash_scaled.height()) // 2
             painter.drawPixmap(px, py, splash_scaled)
-
-        # 2. Draw the live frame on top with (1.0 - opacity).
-        # When opacity is 0 (running), frame is 100% opaque.
-        # When opacity is 1 (stopped), frame is 0% opaque (hidden).
-        if frame is not None and not frame.isNull():
-            painter.setOpacity(max(0.0, 1.0 - opacity))
+        if has_frame:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            painter.setOpacity(1.0 - opacity)
             fx = (size.width() - frame.width()) // 2
             fy = (size.height() - frame.height()) // 2
             painter.drawPixmap(fx, fy, frame)
-
         painter.end()
         preview.setPixmap(out)
 
