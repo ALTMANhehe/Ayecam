@@ -1270,21 +1270,44 @@ class HandlersMixin:
         size = preview.size()
         if size.width() <= 0 or size.height() <= 0:
             return
-        if getattr(self, "_splash_pixmap", None) is None:
-            splash_path = os.path.join(HERE, "Pics", "Preview.png")
-            self._splash_pixmap = QPixmap(splash_path) if os.path.exists(splash_path) else QPixmap()
-        splash = self._splash_pixmap
+        if getattr(self, "_splash_cap", None) is None:
+            splash_path = os.path.join(HERE, "Pics", "Preview1.mp4")
+            cap = cv2.VideoCapture(splash_path) if os.path.exists(splash_path) else None
+            self._splash_cap = cap
+            self._splash_cap_size = None
+            self._splash_video_last_time = 0.0
+            self._splash_scaled = None
+            self._placeholder_size = None
+
+        cap = self._splash_cap
+        splash = None
+        if cap is not None and cap.isOpened():
+            # read next frame, loop when exhausted
+            ret, vid_frame = cap.read()
+            if not ret:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ret, vid_frame = cap.read()
+            if ret:
+                rgb = cv2.cvtColor(vid_frame, cv2.COLOR_BGR2RGB)
+                h, w = rgb.shape[:2]
+                img = QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+                splash = QPixmap.fromImage(img)
+                self._splash_pixmap = splash
+            else:
+                splash = getattr(self, "_splash_pixmap", QPixmap())
+        else:
+            splash = getattr(self, "_splash_pixmap", QPixmap())
+
         opacity = getattr(self, "_splash_opacity", 1.0)
         frame = getattr(self, "_frame_pixmap", None)
 
+        # Always re-scale the fresh frame
         cur_size = (size.width(), size.height())
-        if (getattr(self, "_splash_scaled", None) is None
-                or getattr(self, "_placeholder_size", (0, 0)) != cur_size):
-            self._placeholder_size = cur_size
-            self._splash_scaled = (splash.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
-                                                 Qt.TransformationMode.SmoothTransformation)
-                                   if not splash.isNull() else QPixmap())
-        splash_scaled = self._splash_scaled
+        self._placeholder_size = cur_size
+        splash_scaled = (splash.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
+                                       Qt.TransformationMode.SmoothTransformation)
+                         if (splash is not None and not splash.isNull()) else QPixmap())
+        self._splash_scaled = splash_scaled
 
         has_frame = frame is not None and not frame.isNull()
         if opacity >= 1.0:
@@ -1364,8 +1387,15 @@ class HandlersMixin:
             if (not getattr(self, "_stop_pending", False)
                     and getattr(self, "_splash_target", 1.0) > 0.0):
                 self._set_splash_target(0.0)
+        # Advance the idle splash video one frame on every poll tick so it
+        # actually plays (not a still image).
+        splash_changed = False
+        cap = getattr(self, "_splash_cap", None)
+        if cap is not None and cap.isOpened():
+            splash_changed = True
+
         animating = self._tick_splash_opacity()
-        if _widget_alive(preview) and (resized or animating or frame_changed):
+        if _widget_alive(preview) and (resized or animating or frame_changed or splash_changed):
             self._composite_preview()
         if getattr(self, "_stop_pending", False):
             if (self._splash_opacity >= getattr(self, "_splash_target", 1.0) - 1e-6
