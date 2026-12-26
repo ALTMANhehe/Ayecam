@@ -1,4 +1,4 @@
-"""Face Overlay effect for Ayecam.
+"""Face Overlay effect for CARP.
 
 Overlays an image (PNG with transparency) on the detected face region
 when active. Toggle on/off via a single button.

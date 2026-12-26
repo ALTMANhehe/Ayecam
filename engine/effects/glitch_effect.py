@@ -1,4 +1,4 @@
-"""Glitch Teleport effect for Ayecam (original implementation).
+"""Glitch Teleport effect for CARP (original implementation).
 
 Same hold-to-trigger semantics as the Goku Teleport effect: while active the
 live person is replaced by a frozen copy of the captured background, and a

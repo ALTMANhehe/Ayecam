@@ -27,14 +27,14 @@ jobs:
 
       - name: Build (PyInstaller)
         run: |
-          pyinstaller --noconfirm Ayecam.spec
+          pyinstaller --noconfirm packaging/CARP.spec
 
       - name: Bundle VC++ runtime DLLs
         shell: pwsh
         run: |
           # PyInstaller 6 keeps all runtime libraries inside _internal; put these there too
-          # so the extracted folder shows only Ayecam.exe at the top level.
-          $dst = "dist/Ayecam/_internal"
+          # so the extracted folder shows only CARP.exe at the top level.
+          $dst = "dist/CARP/_internal"
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
           $sys = "$env:SystemRoot\System32"
           foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','concrt140.dll') {
@@ -47,14 +47,14 @@ jobs:
         run: |
           if (Test-Path package) { Remove-Item -Recurse -Force package }
           New-Item -ItemType Directory -Force -Path package | Out-Null
-          Copy-Item -Recurse dist/Ayecam package/Ayecam
-          if (Test-Path Ayecam-Windows-Portable.zip) { Remove-Item Ayecam-Windows-Portable.zip -Force }
-          Compress-Archive -Path package/Ayecam -DestinationPath Ayecam-Windows-Portable.zip
+          Copy-Item -Recurse dist/CARP package/CARP
+          if (Test-Path CARP-Windows-Portable.zip) { Remove-Item CARP-Windows-Portable.zip -Force }
+          Compress-Archive -Path package/CARP -DestinationPath CARP-Windows-Portable.zip
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Ayecam-Windows-Portable
+          name: CARP-Windows-Portable
           path: package/
 
       - name: Publish release asset
@@ -65,7 +65,7 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" Ayecam-Windows-Portable.zip --clobber
+            gh release upload "$tag" CARP-Windows-Portable.zip --clobber
           else
-            gh release create "$tag" Ayecam-Windows-Portable.zip --title "$tag" --generate-notes
+            gh release create "$tag" CARP-Windows-Portable.zip --title "$tag" --generate-notes
           fi

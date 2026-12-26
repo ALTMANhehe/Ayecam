@@ -7,6 +7,6 @@ if not exist .venv (
 call .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt pyinstaller
-pyinstaller --noconfirm packaging\Ayecam.spec
+pyinstaller --noconfirm packaging\CARP.spec
 echo.
-echo Build complete: dist\Ayecam\Ayecam.exe
+echo Build complete: dist\CARP\CARP.exe

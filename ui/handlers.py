@@ -1,4 +1,4 @@
-"""UI handlers/runtime methods (mixed into AyecamQt).
+"""UI handlers/runtime methods (mixed into CarpQt).
 
 Ownership (split plan): Person B (UI/settings) for controls/settings/presets.
 Some handlers touch worker/runtime wiring (shared with Person A/C) - keep thin.
@@ -29,7 +29,7 @@ from PyQt6.QtGui import QColor, QDesktopServices, QPixmap, QImage, QIcon
 from PyQt6.QtCore import Qt, QUrl, QTimer, QThread, QEvent, QPoint, QPointF
 
 from pipeline import platform as platform_layer
-from pipeline.worker import AyecamWorker
+from pipeline.worker import CarpWorker
 from app.config import HERE, GESTURE_HOLD_SECONDS, TRIGGER_MODES, EFFECTS_DIR
 from engine.gestures import save_bindings
 from ui.settings_store import (
@@ -1080,7 +1080,7 @@ class HandlersMixin:
         self.state["vcam_device"] = str(self.settings["vcam_device"])
         self.state["stop_event"] = threading.Event()
 
-        self.worker = AyecamWorker(self.state)
+        self.worker = CarpWorker(self.state)
         self.worker.log_signal.connect(self._append_log_ui)
         self.worker.effect_sound_triggered.connect(self._on_effect_sound)
         self.worker_thread = QThread(self)
@@ -1136,7 +1136,7 @@ class HandlersMixin:
 
         shots_dir = os.path.join(HERE, "screenshots")
         os.makedirs(shots_dir, exist_ok=True)
-        name = time.strftime("ayecam_%Y-%m-%d_%H-%M-%S.png")
+        name = time.strftime("carp_%Y-%m-%d_%H-%M-%S.png")
         out_path = os.path.join(shots_dir, name)
 
         ok = cv2.imwrite(out_path, frame_copy)

@@ -1,4 +1,4 @@
-"""Goku Teleport effect for Ayecam (original implementation).
+"""Goku Teleport effect for CARP (original implementation).
 
 While active, the live person is replaced by a frozen copy of the captured
 background, giving a hard-cut disappearance. A burst of tapered vertical

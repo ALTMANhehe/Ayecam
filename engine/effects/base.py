@@ -1,4 +1,4 @@
-"""Effect plugin base contract for Ayecam.
+"""Effect plugin base contract for CARP.
 
 Every effect plugin defines a class that subclasses ``Effect``, exposes a
 ``name`` attribute, and implements ``apply(frame, background, person_mask,

@@ -1,4 +1,4 @@
-"""UI tab builders (mixed into AyecamQt).
+"""UI tab builders (mixed into CarpQt).
 
 Ownership (split plan): Person B (UI/settings).
 This is a mechanical extraction to keep ui_window.py smaller.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ayecam entrypoint (composition root)."""
+"""CARP entrypoint (composition root)."""
 
 from __future__ import annotations
 

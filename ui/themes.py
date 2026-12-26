@@ -1,4 +1,4 @@
-"""Theme definitions and helpers for the Ayecam Qt UI.
+"""Theme definitions and helpers for the CARP Qt UI.
 
 Modernised dark themes: refined colour palettes, consistent spacing,
 rounded cards, subtle hover/pressed states and focus rings. Nothing here

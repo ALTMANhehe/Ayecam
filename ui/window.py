@@ -86,7 +86,7 @@ from ui.themes import (
     MONOCHROME_QSS, NOCTALIA_QSS, THEMES, _build_custom_qss, _contrast_text,
     _normalize_hex_color,
 )
-from pipeline.worker import AyecamWorker
+from pipeline.worker import CarpWorker
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +128,7 @@ def _load_settings() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# capture / MediaPipe worker (port of AyecamApp._worker + _process_frame)
+# capture / MediaPipe worker (port of CarpApp._worker + _process_frame)
 # ---------------------------------------------------------------------------
 
 
@@ -165,7 +165,7 @@ from ui.tabs import TabsMixin, SegSwitch, _widget_alive
 from ui.handlers import HandlersMixin
 
 
-class AyecamQt(TabsMixin, HandlersMixin, QMainWindow):
+class CarpQt(TabsMixin, HandlersMixin, QMainWindow):
     log_signal = pyqtSignal(str)
     api_signal = pyqtSignal(str)
 
@@ -185,7 +185,7 @@ class AyecamQt(TabsMixin, HandlersMixin, QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ayecam - Webcam Effects Studio (dont ask why its called ayecam)")
+        self.setWindowTitle("CARP - Carp Camera Studio")
         self.resize(1280, 800)
         self.setMinimumSize(1100, 700)
         self.setAcceptDrops(True)
@@ -709,7 +709,7 @@ class AyecamQt(TabsMixin, HandlersMixin, QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setStyleSheet(MONOCHROME_QSS)
-    win = AyecamQt()
+    win = CarpQt()
     win.show()
     sys.exit(app.exec())
 

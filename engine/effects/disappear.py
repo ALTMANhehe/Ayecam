@@ -1,4 +1,4 @@
-"""Disappear effect for Ayecam.
+"""Disappear effect for CARP.
 
 Manually hides the user by fading the live camera frame toward the captured
 background snapshot, and brings the user back when toggled off. Completely

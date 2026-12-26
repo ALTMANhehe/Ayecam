@@ -1,4 +1,4 @@
-"""Full Camera Overlay effect for Ayecam.
+"""Full Camera Overlay effect for CARP.
 
 Overlays an image (PNG/JPG) over the entire camera frame when active.
 Toggle on/off via UI button. Supports fade in/out.

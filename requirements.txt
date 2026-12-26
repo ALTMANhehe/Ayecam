@@ -1,6 +1,6 @@
-# Ayecam (Qt version) - Python dependencies
+# CARP (Qt version) - Python dependencies
 # Notes:
-# - mediapipe provides the Tasks API used by app_qt.py.
+# - mediapipe provides the Tasks API used by pipeline/worker.py and ui/window.py.
 # - pyvirtualcam needs a virtual camera backend (Linux: v4l2loopback; Windows: OBS/Unity capture).
 
 numpy>=1.24

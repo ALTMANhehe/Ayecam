@@ -69,13 +69,13 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='Ayecam',
+    name='CARP',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
     console=False,
-    icon=str(root / 'Pics' / 'ayecamicon.ico') if (root / 'Pics' / 'ayecamicon.ico').exists() else None,
+    icon=str(root / 'Pics' / 'carpicon.ico') if (root / 'Pics' / 'carpicon.ico').exists() else None,
 )
 
 coll = COLLECT(
@@ -85,5 +85,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='Ayecam',
+    name='CARP',
 )

@@ -1,4 +1,4 @@
-"""Local HTTP API / viewer server for Ayecam."""
+"""Local HTTP API / viewer server for CARP."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ API_PORT = 8765
 
 
 def start_http_api_server(qt):
-    """Start the local control/preview HTTP server for a running AyecamQt."""
+    """Start the local control/preview HTTP server for a running CarpQt."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -83,11 +83,11 @@ def start_http_api_server(qt):
             qt.api_signal.emit(f"GET {path}")
             try:
                 if path == "/":
-                    self._send_text(200, "Ayecam API OK")
+                    self._send_text(200, "CARP API OK")
                 elif path == "/viewer":
                     html = """<!doctype html>
 <html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
-<title>Ayecam Viewer</title>
+<title>CARP Viewer</title>
 <style>
   html,body{height:100%;margin:0;background:#111;color:#eee;font-family:sans-serif}
   .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
@@ -95,8 +95,8 @@ def start_http_api_server(qt):
   .hint{font-size:13px;opacity:.8}
 </style></head>
 <body><div class='wrap'>
-  <img src='/video.mjpg' alt='Ayecam feed'>
-  <div class='hint'>Ayecam live preview — use this URL in OBS Browser Source: <code>/viewer</code> (or <code>/video.mjpg</code>)</div>
+  <img src='/video.mjpg' alt='CARP feed'>
+  <div class='hint'>CARP live preview — use this URL in OBS Browser Source: <code>/viewer</code> (or <code>/video.mjpg</code>)</div>
 </div></body></html>"""
                     self._send_html(200, html)
                 elif path in ("/video.mjpg", "/video.mjp", "/video", "/mjpg"):

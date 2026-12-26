@@ -1,4 +1,4 @@
-"""Shared paths and constants for Ayecam."""
+"""Shared paths and constants for CARP."""
 
 from __future__ import annotations
 

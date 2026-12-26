@@ -1,4 +1,4 @@
-"""Text Overlay effect for Ayecam.
+"""Text Overlay effect for CARP.
 
 Draws a line of text over the live camera preview, on top of all other
 effects (highest application priority). Supports:

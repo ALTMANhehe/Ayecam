@@ -1,4 +1,4 @@
-"""Watchdog-Ayelinn(WIP) vanish effect for Ayecam.
+"""Watchdog-Ayelinn(WIP) vanish effect for CARP.
 
 While held, thick gray stippled rings are emitted from the center of the
 screen and travel outward over a frozen copy of the captured background.

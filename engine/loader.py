@@ -41,7 +41,7 @@ class EffectLoader:
                     del sys.modules[stem]
                 mod = importlib.import_module(stem)
             except Exception as exc:  # pragma: no cover - report to UI
-                print(f"[Ayecam] failed to load {fname}: {exc}", file=sys.stderr)
+                print(f"[CARP] failed to load {fname}: {exc}", file=sys.stderr)
                 continue
             for attr in dir(mod):
                 cls = getattr(mod, attr)
@@ -55,6 +55,6 @@ class EffectLoader:
                     try:
                         self.instances[cls.name] = cls()
                     except Exception as exc:  # pragma: no cover
-                        print(f"[Ayecam] failed to instantiate {cls.name}: {exc}",
+                        print(f"[CARP] failed to instantiate {cls.name}: {exc}",
                               file=sys.stderr)
         return sorted(self.classes.keys())

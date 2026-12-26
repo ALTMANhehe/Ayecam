@@ -1,4 +1,4 @@
-"""ASCII silhouette effect for Ayecam.
+"""ASCII silhouette effect for CARP.
 
 Renders the segmented person as white ASCII characters on a black canvas,
 based on frame brightness. Uses the existing person segmentation mask

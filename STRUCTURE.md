@@ -1,7 +1,7 @@
-# Ayecam Project Structure
+# CARP Project Structure
 
 ```text
-Ayecam/
+CARP/
 ├── app/                      # Wiring & config
 │   ├── main.py               # Entrypoint / integrator (was app_qt.py)
 │   └── config.py             # Paths, model names, constants
@@ -41,7 +41,7 @@ Ayecam/
 │   └── sounds.json
 │
 ├── packaging/                # Build & release artifacts
-│   └── Ayecam.spec
+│   └── CARP.spec
 │
 ├── docs/                     # Guides (keep README.md at root)
 │   ├── SETUP.md

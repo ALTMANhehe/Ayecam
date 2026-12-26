@@ -33,7 +33,7 @@ from engine.gestures import classify_gesture, hands_touch_at_chest, joined_palms
 from ui.settings_store import _chromakey
 
 
-class AyecamWorker(QObject):
+class CarpWorker(QObject):
     log_signal = pyqtSignal(str)
     effect_sound_triggered = pyqtSignal(str)   # effect name whose assigned sound should play
     finished_signal = pyqtSignal()
@@ -124,7 +124,7 @@ class AyecamWorker(QObject):
                 hint = ""
                 try:
                     if platform_layer.IS_WINDOWS:
-                        hint = (" Install OBS Studio and start OBS Virtual Camera, then restart Ayecam. "
+                        hint = (" Install OBS Studio and start OBS Virtual Camera, then restart CARP. "
                                 "In Discord choose 'OBS Virtual Camera' as the camera.")
                 except Exception:
                     pass

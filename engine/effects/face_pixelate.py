@@ -1,4 +1,4 @@
-"""Face Pixelation Censorship effect for Ayecam.
+"""Face Pixelation Censorship effect for CARP.
 
 Detects faces in the frame and applies blocky mosaic censorship pixelation
 to all detected face regions when active. Each face is pixelated with a

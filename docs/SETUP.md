@@ -1,4 +1,4 @@
-# Ayecam — Setup
+# CARP — Setup
 
 Cross-platform webcam effects studio (PyQt6) for **Linux** and **Windows 11**.
 
@@ -10,7 +10,7 @@ For the full code layout, see [`../STRUCTURE.md`](../STRUCTURE.md).
 ## Project layout (current)
 
 ```text
-Ayecam/
+CARP/
 ├── app/
 │   ├── main.py                 # entrypoint / composition root
 │   └── config.py               # paths and shared constants
@@ -37,7 +37,7 @@ Ayecam/
 │   ├── gestures.json           # default gesture bindings
 │   └── sounds.json             # default sound mappings
 ├── packaging/
-│   └── Ayecam.spec             # PyInstaller build spec
+│   └── CARP.spec             # PyInstaller build spec
 ├── docs/
 │   ├── SETUP.md
 │   └── RELEASE.md
@@ -82,7 +82,7 @@ Notes:
 ### 1. Load the v4l2loopback kernel module
 
 ```bash
-sudo modprobe v4l2loopback video_nr=10 card_label="Ayecam" exclusive_caps=1
+sudo modprobe v4l2loopback video_nr=10 card_label="CARP" exclusive_caps=1
 ```
 
 This creates `/dev/video10` (or the device number you choose). Verify it:
@@ -100,7 +100,7 @@ v4l2loopback
 ### 2. Python environment
 
 ```bash
-cd /path/to/Ayecam
+cd /path/to/CARP
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
@@ -127,15 +127,15 @@ python3 app/main.py
 ```
 
 1. Press **Start** to open the camera and begin streaming to the virtual camera device.
-2. On first start, step out of frame during the background countdown so Ayecam can capture a clean background. Use **Recapture Background** anytime.
+2. On first start, step out of frame during the background countdown so CARP can capture a clean background. Use **Recapture Background** anytime.
 3. Bind gestures/effects in the Gestures tab, or use the Quick Toggles.
 4. Add/import effect scripts in the Extensions tab and reload effects.
 
 ### 5. Select the virtual camera in Discord (Linux)
 
-1. Start Ayecam and press **Start** so the virtual device is producing frames.
+1. Start CARP and press **Start** so the virtual device is producing frames.
 2. In Discord: **User Settings → Voice & Video → Camera**.
-3. Select `Ayecam` / `/dev/video10`.
+3. Select `CARP` / `/dev/video10`.
 
 Wayland note: if Discord does not list the virtual camera, try running Discord under X11/XWayland or verify portal/device access.
 
@@ -155,7 +155,7 @@ Build a portable folder:
 windows_build.bat
 ```
 
-This uses `packaging/Ayecam.spec` and produces `dist\Ayecam\Ayecam.exe`.
+This uses `packaging/CARP.spec` and produces `dist\CARP\CARP.exe`.
 
 ## Local files
 

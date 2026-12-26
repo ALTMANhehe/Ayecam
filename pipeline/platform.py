@@ -1,4 +1,4 @@
-"""Platform layer for Ayecam.
+"""Platform layer for CARP.
 
 Every OS-specific decision lives here so the rest of the app stays
 platform-neutral:
@@ -38,7 +38,7 @@ IS_MACOS = sys.platform == "darwin"
 
 DEFAULT_VCAM_DEVICE_LINUX = "/dev/video10"
 DEFAULT_VCAM_DEVICE_WINDOWS = "OBS Virtual Camera"
-DEFAULT_VCAM_DEVICE_MACOS = "Ayecam"
+DEFAULT_VCAM_DEVICE_MACOS = "CARP"
 
 # External sound players, in fallback order (Linux/macOS). ``paplay`` is
 # WAV-only and filtered at call time.

@@ -1,4 +1,4 @@
-"""Add PNG effect for Ayecam.
+"""Add PNG effect for CARP.
 
 Lets you add one or more transparent PNGs that are placed on your person
 silhouette (like the old Transform PNG effect), with per-PNG size, anchor,
