@@ -221,7 +221,13 @@ class FacePixelateEffect(Effect):
 
         # Sticky tracking: keep pixelating the last known box briefly when
         # detection drops (dark/hard-to-see frames), instead of flickering.
-        self._match_tracks(detected_faces, dt)
+        # But when there are zero detections at all, clear tracks immediately
+        # so the whole-frame pixelation kicks in right away — no gap where
+        # raw face shows between losing detection and blurring the camera.
+        if not detected_faces:
+            self._tracks.clear()
+        else:
+            self._match_tracks(detected_faces, dt)
         boxes = []
         for tr in self._tracks.values():
             if not tr.get("confirmed", False):
