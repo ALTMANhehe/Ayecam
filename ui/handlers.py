@@ -1159,6 +1159,10 @@ class HandlersMixin:
         self._frame_pixmap = None
         self._show_preview_placeholder()
 
+    def _on_stop_clicked(self, *_args):
+        """Slot for the Stop button: ignore QPushButton.clicked's checked bool."""
+        self._stop(immediate=False)
+
     def _stop(self, immediate: bool = False):
         """Fade the splash in over the live feed first, wait 3s, then stop the camera."""
         if not self._running:
