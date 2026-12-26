@@ -1164,7 +1164,7 @@ class HandlersMixin:
         self._stop(immediate=False)
 
     def _stop(self, immediate: bool = False):
-        """Fade the splash in over the live feed first, wait 3s, then stop the camera."""
+        """Fade the splash in over the live feed first; camera stops 0.5s after fade completes."""
         if not self._running:
             return
         if immediate:
@@ -1372,7 +1372,7 @@ class HandlersMixin:
                     and getattr(self, "_stop_fade_done_time", 0.0) == 0.0):
                 self._stop_fade_done_time = time.monotonic()
             if getattr(self, "_stop_fade_done_time", 0.0) > 0.0:
-                if time.monotonic() - self._stop_fade_done_time >= 3.0:
+                if time.monotonic() - self._stop_fade_done_time >= 0.5:
                     self._finish_stop()
 
         bg_status = getattr(self, "bg_status_label", None)
