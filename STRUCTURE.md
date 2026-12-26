@@ -33,7 +33,8 @@ Ayecam/
 │       ├── glitch_effect.py
 │       ├── goku_teleport.py
 │       ├── text_overlay.py
-│       └── transform_png.py
+│       ├── transform_png.py
+│       └── watchdog_ayelinn.py
 │
 ├── config/                   # Tracked defaults / presets
 │   ├── gestures.json

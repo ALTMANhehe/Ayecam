@@ -7,7 +7,7 @@ Ayecam applies real-time effects to your webcam and can output the result as a v
 - **Linux:** virtual camera via `v4l2loopback` (default `/dev/video10`).
 - **Windows 11:** virtual camera via **OBS Virtual Camera** (install OBS Studio once). Ayecam sends the processed video to OBS Virtual Camera so you can pick it in Discord/Zoom/Teams.
 
-> Use `app_qt.py` (main version).
+> Run the app with `python app/main.py` (from the project root).
 
 ## Features
 
@@ -56,7 +56,7 @@ The cursor sits at the midpoint between thumb and index: a thin black ring when 
 windows_run_from_source.bat
 ```
 
-Needs Python 3.11/3.12 recommended. The script creates a venv, installs `requirements.txt`, and launches `app_qt.py`.
+Needs Python 3.11/3.12 recommended. The script creates a venv, installs `requirements.txt`, and launches `app/main.py`.
 
 ## Build a Windows `.exe` (on Windows)
 
@@ -75,7 +75,7 @@ pip install -r requirements.txt
 python3 app/main.py
 ```
 
-See `SETUP.md` for details.
+See [`docs/SETUP.md`](docs/SETUP.md) for setup details and [`STRUCTURE.md`](STRUCTURE.md) for the code layout/ownership map.
 
 ## Handy UI shortcuts
 

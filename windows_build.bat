@@ -7,6 +7,6 @@ if not exist .venv (
 call .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt pyinstaller
-pyinstaller --noconfirm Ayecam.spec
+pyinstaller --noconfirm packaging\Ayecam.spec
 echo.
 echo Build complete: dist\Ayecam\Ayecam.exe
