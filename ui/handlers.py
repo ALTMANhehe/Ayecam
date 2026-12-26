@@ -1148,6 +1148,7 @@ class HandlersMixin:
     def _finish_stop(self):
         """Actually shut down the capture worker and clear the frozen frame."""
         self._stop_pending = False
+        self._stop_fade_done_time = 0.0
         self.state["stop_event"].set()
         self._running = False
         st = self.state
@@ -1159,7 +1160,7 @@ class HandlersMixin:
         self._show_preview_placeholder()
 
     def _stop(self, immediate: bool = False):
-        """Fade the splash in over the live feed first, then stop the camera."""
+        """Fade the splash in over the live feed first, wait 3s, then stop the camera."""
         if not self._running:
             return
         if immediate:
@@ -1168,8 +1169,9 @@ class HandlersMixin:
         if getattr(self, "_stop_pending", False):
             return
         self._stop_pending = True
+        self._stop_fade_done_time = 0.0
         self.stop_btn.setEnabled(False)
-        self._show_preview_placeholder()  # 2s fade-in; _finish_stop runs when it completes
+        self._show_preview_placeholder()  # 2s fade-in starts here
 
     def _refresh_cameras(self):
         if self._running:
@@ -1361,9 +1363,13 @@ class HandlersMixin:
         animating = self._tick_splash_opacity()
         if _widget_alive(preview) and (resized or animating or frame_changed):
             self._composite_preview()
-        if (getattr(self, "_stop_pending", False)
-                and self._splash_opacity >= getattr(self, "_splash_target", 1.0) - 1e-6):
-            self._finish_stop()
+        if getattr(self, "_stop_pending", False):
+            if (self._splash_opacity >= getattr(self, "_splash_target", 1.0) - 1e-6
+                    and getattr(self, "_stop_fade_done_time", 0.0) == 0.0):
+                self._stop_fade_done_time = time.monotonic()
+            if getattr(self, "_stop_fade_done_time", 0.0) > 0.0:
+                if time.monotonic() - self._stop_fade_done_time >= 3.0:
+                    self._finish_stop()
 
         bg_status = getattr(self, "bg_status_label", None)
         if _widget_alive(bg_status):

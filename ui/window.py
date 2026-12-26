@@ -391,6 +391,7 @@ class CarpQt(TabsMixin, HandlersMixin, QMainWindow):
         self._splash_anim_start = 0.0
         self._splash_duration = 2.0
         self._stop_pending = False
+        self._stop_fade_done_time = 0.0
 
         self._build_ui()
         QTimer.singleShot(0, self._show_preview_placeholder)
